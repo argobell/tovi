@@ -1,0 +1,35 @@
+name: Feedback
+description: Report a bug, suggest an improvement, or share other feedback.
+title: "[Feedback]: "
+body:
+  - type: dropdown
+    id: type
+    attributes:
+      label: Type
+      options:
+        - Bug report
+        - Feature request
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: For bugs, include what you expected, what happened, and the shortest steps or command to reproduce it. For ideas, describe what you want to do and the outcome you would like.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment (optional)
+      description: Tovi version, operating system, terminal, and provider/model if relevant.
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output (optional)
+      description: Paste only relevant, redacted output. Do not include API keys, private code, prompts, session transcripts, or local configuration.
