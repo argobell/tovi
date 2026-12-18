@@ -1,0 +1,26 @@
+<p align="center">
+  <img src="assets/mikan.gif" width="128" height="128" alt="橘子狐 Mikan 按下掌上终端的按钮，看到绿色对勾后开心地跳起来">
+</p>
+
+<h1 align="center">Tovi</h1>
+<p align="center">
+  <strong>从想法到代码。</strong><br>
+  用 Go 编写的轻量终端编程助手。
+</p>
+
+<p align="center">
+  <a href="https://github.com/argobell/tovi/issues/1">路线图</a>
+  · <a href="README.md">English</a>
+</p>
+
+## 开发状态
+
+Tovi 目前处于规划阶段，尚未提供可执行程序。
+
+首个里程碑是让你用一条命令提出问题，Tovi 在授权范围内读取或编辑项目文件，并流式输出回答。随后将逐步支持会话恢复和终端交互界面。
+
+各阶段的开发计划和验收条件见 [Issue #1](https://github.com/argobell/tovi/issues/1)。
+
+## 致谢
+
+Tovi 将用 Go 重新实现 [Tau](https://github.com/huggingface/tau)，沿用 [Pi](https://github.com/badlogic/pi-mono) 将智能体核心与终端界面分开的设计。
