@@ -15,7 +15,7 @@
 
 ## Status
 
-Tovi currently supports help and version output. Prompt execution is still in development.
+The [core types and events](notes/01-core-types-and-events.md) now cover text and image messages, tool calls, results, and agent events. The CLI supports help and version output. Prompt execution is still in development.
 
 ## Build from source
 
