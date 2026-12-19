@@ -15,7 +15,7 @@
 
 ## 开发状态
 
-[核心类型与事件](notes/01-core-types-and-events.md)已支持表示图文消息、工具调用、工具结果和 Agent 事件。CLI 目前支持查看帮助和版本信息，执行提示词的功能还在开发中。
+[核心类型与事件](notes/01-core-types-and-events.md)已支持表示图文消息、工具调用、工具结果和 Agent 事件。[模型提供商层](notes/02-ai-provider-layer.md)已支持 OpenAI 兼容的 Chat Completions 流式响应，开发笔记提供了离线示例。CLI 目前支持查看帮助和版本信息。
 
 ## 从源码构建
 

@@ -39,6 +39,9 @@ type UserMessage struct {
 }
 
 type AssistantMessage struct {
+	Model        string                   `json:"model,omitzero"`
+	Provider     string                   `json:"provider,omitzero"`
+	Usage        *Usage                   `json:"usage,omitzero"`
 	Content      Blocks[AssistantContent] `json:"content"`
 	StopReason   StopReason               `json:"stopReason"`
 	ErrorMessage string                   `json:"errorMessage,omitempty"`
@@ -75,19 +78,19 @@ func (m UserMessage) Text() string       { return text(m.Content) }
 func (m AssistantMessage) Text() string  { return text(m.Content) }
 func (m ToolResultMessage) Text() string { return text(m.Content) }
 
-// Content blocks may be supplied by value or by pointer.
-func blockAs[T any](block Content) (T, bool) {
-	if ptr, ok := any(block).(*T); ok && ptr != nil {
+// Messages and content blocks may be supplied by value or by pointer.
+func valueAs[T any](block any) (T, bool) {
+	if ptr, ok := block.(*T); ok && ptr != nil {
 		return *ptr, true
 	}
-	v, ok := any(block).(T)
+	v, ok := block.(T)
 	return v, ok
 }
 
 func text[T Content](blocks []T) string {
 	var b strings.Builder
 	for _, block := range blocks {
-		if v, ok := blockAs[TextContent](block); ok {
+		if v, ok := valueAs[TextContent](block); ok {
 			b.WriteString(v.Text)
 		}
 	}
@@ -97,7 +100,7 @@ func text[T Content](blocks []T) string {
 func (m AssistantMessage) ThinkingText() string {
 	var b strings.Builder
 	for _, block := range m.Content {
-		if v, ok := blockAs[ThinkingContent](block); ok {
+		if v, ok := valueAs[ThinkingContent](block); ok {
 			b.WriteString(v.Thinking)
 		}
 	}
@@ -107,7 +110,7 @@ func (m AssistantMessage) ThinkingText() string {
 func (m AssistantMessage) ToolCalls() []ToolCall {
 	var calls []ToolCall
 	for _, block := range m.Content {
-		if call, ok := blockAs[ToolCall](block); ok {
+		if call, ok := valueAs[ToolCall](block); ok {
 			calls = append(calls, call)
 		}
 	}
