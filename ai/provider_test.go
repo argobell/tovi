@@ -73,3 +73,21 @@ func TestResponseMetadata(t *testing.T) {
 		t.Fatalf("%s: %v", data, err)
 	}
 }
+
+func TestOpenAIConfig(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	if _, err := OpenAIConfigFromEnv(); err == nil {
+		t.Fatal("missing key accepted")
+	}
+	t.Setenv("OPENAI_API_KEY", "test")
+	t.Setenv("OPENAI_BASE_URL", "")
+	cfg, err := OpenAIConfigFromEnv()
+	if err != nil || cfg.BaseURL != "https://api.openai.com/v1" || cfg.APIKey != "test" {
+		t.Fatalf("default config: %v", err)
+	}
+	t.Setenv("OPENAI_BASE_URL", "http://localhost:1234/v1/")
+	cfg, err = OpenAIConfigFromEnv()
+	if err != nil || cfg.BaseURL != "http://localhost:1234/v1" {
+		t.Fatalf("custom endpoint: %v", err)
+	}
+}

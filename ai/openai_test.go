@@ -1,0 +1,305 @@
+package ai
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func localProvider(t *testing.T, h http.HandlerFunc) *OpenAI {
+	t.Helper()
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	return NewOpenAI(OpenAIConfig{APIKey: "test-secret", BaseURL: server.URL + "/v1/"}, server.Client())
+}
+
+func prompt() Request {
+	return Request{Model: Model{ID: "demo"}, Messages: []Message{NewUserMessage(TextContent{Text: "hello"})}}
+}
+
+func TestChatStream(t *testing.T) {
+	p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-secret" || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("unexpected request")
+		}
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var body map[string]jsontext.Value
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Error(err)
+			return
+		}
+		if string(body["stream"]) != "true" || string(body["stream_options"]) != `{"include_usage":true}` || string(body["model"]) != `"demo"` {
+			t.Errorf("request %s", data)
+		}
+		fmt.Fprint(w, ": ping\r\n\r\ndata: {\"choices\":\r\ndata: [{\"delta\":{\"reasoning_content\":\"plan\"}}]}\r\n\r\n")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"hi"}}]}
+
+data: {"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,"prompt_tokens_details":{"cached_tokens":3}}}
+
+data: [DONE]
+
+`)
+	})
+	got, err := collect(t.Context(), p, prompt())
+	want := []StreamEvent{Start{}, ThinkingDelta{"plan"}, TextDelta{"hi"}, TextDelta{"!"}, Done{Reason: StopNormal, Usage: &Usage{Input: 10, Output: 2, Total: 12, CacheRead: 3}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, %v", got, err)
+	}
+}
+
+func TestParallelCalls(t *testing.T) {
+	p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{\"n\":"}},{"index":1,"id":"b","function":{"name":"list","arguments":"{"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"}"}},{"index":0,"function":{"arguments":"9007199254740993}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`)
+	})
+	got, err := collect(t.Context(), p, prompt())
+	if err != nil || len(got) != 10 {
+		t.Fatalf("%#v, %v", got, err)
+	}
+	if got[1] != (ToolCallStart{Index: 0, ID: "a", Name: "read"}) || got[5] != (ToolCallDelta{Index: 1, Delta: "}"}) {
+		t.Fatalf("deltas: %#v", got)
+	}
+	first := got[7].(ToolCallEnd)
+	second := got[8].(ToolCallEnd)
+	if first.Call.ID != "a" || string(first.Call.Arguments) != `{"n":9007199254740993}` || second.Call.ID != "b" || string(second.Call.Arguments) != "{}" || got[9].(Done).Reason != StopToolUse {
+		t.Fatalf("%#v", got)
+	}
+}
+
+func TestStreamErrors(t *testing.T) {
+	for _, code := range []int{401, 429, 500} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			p := localProvider(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "test-secret", code) })
+			_, err := collect(t.Context(), p, prompt())
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprint(code)) || strings.Contains(err.Error(), "test-secret") {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+	for _, body := range []string{
+		"data: {",
+		`data: {"error":{"message":"test-secret"}}`,
+		`data: {"choices":[{"delta":{"content":"truncated"}}]}`,
+		`data: {"choices":[{"finish_reason":"stop"}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{"}}]},"finish_reason":"tool_calls"}]}` + "\n\ndata: [DONE]",
+		"data: [DONE]",
+	} {
+		p := localProvider(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body+"\n\n") })
+		events, err := collect(t.Context(), p, prompt())
+		if err == nil || strings.Contains(err.Error(), "test-secret") {
+			t.Errorf("%s: %v", body, err)
+		}
+		for _, e := range events {
+			if _, ok := e.(Done); ok {
+				t.Fatalf("done on failure: %v", events)
+			}
+		}
+	}
+}
+
+func TestReleaseStream(t *testing.T) {
+	for _, mode := range []string{"cancel", "break", "cancel-and-break"} {
+		t.Run(mode, func(t *testing.T) {
+			closed := make(chan struct{})
+			p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				defer close(closed)
+				fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"first"}}]}`+"\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+					t.Error("request still open")
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var got error
+			for e, err := range p.Stream(ctx, prompt()) {
+				if err != nil {
+					got = err
+					break
+				}
+				if _, ok := e.(TextDelta); ok {
+					if mode == "cancel-and-break" {
+						cancel()
+						break
+					}
+					if mode == "break" {
+						break
+					}
+					cancel()
+				}
+			}
+			if mode == "cancel" && !errors.Is(got, context.Canceled) {
+				t.Fatalf("error=%v", got)
+			}
+			select {
+			case <-closed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("stream not released")
+			}
+		})
+	}
+}
+
+func TestChatHistory(t *testing.T) {
+	req := prompt()
+	req.System = "help"
+	req.Tools = []Tool{{Name: "read", Description: "Read file", Parameters: jsontext.Value(`{"type":"object"}`)}}
+	image := ImageContent{Data: "YWJj", MIMEType: "image/png"}
+	call := ToolCall{ID: "a", Name: "read", Arguments: jsontext.Value(`{"n":9007199254740993}`)}
+	second := call
+	second.ID = "b"
+	reply := NewAssistantMessage(ThinkingContent{Thinking: "private"}, call, second)
+	reply.StopReason = StopToolUse
+	req.Messages = []Message{
+		NewUserMessage(TextContent{Text: "look"}, image), &reply,
+		NewToolResultMessage("a", "read", TextContent{Text: "found"}, image),
+		NewToolResultMessage("b", "read", TextContent{Text: "second"}, ImageContent{Data: "ZA==", MIMEType: "image/jpeg"}),
+	}
+	for _, vision := range []bool{true, false} {
+		req.Model.SupportsImages = vision
+		data, err := chatPayload(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request struct {
+			Messages []chatMessage `json:"messages"`
+			Tools    []struct {
+				Function Tool `json:"function"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(data, &request); err != nil {
+			t.Fatal(err)
+		}
+		m := request.Messages
+		if len(m) != 6 || m[0].Role != "system" || m[1].Role != "user" || m[2].Role != "assistant" ||
+			m[3].Role != "tool" || m[3].ToolCallID != "a" || m[3].Content != "found" ||
+			m[4].Role != "tool" || m[4].ToolCallID != "b" || m[5].Role != "user" {
+			t.Fatalf("unexpected history: %s", data)
+		}
+		if len(m[2].ToolCalls) != 2 || m[2].ToolCalls[0].Function.Arguments != string(call.Arguments) ||
+			len(request.Tools) != 1 || !reflect.DeepEqual(request.Tools[0].Function, req.Tools[0]) {
+			t.Fatalf("unexpected tools: %s", data)
+		}
+		if strings.Contains(string(data), "private") {
+			t.Error("exposed thinking")
+		}
+		if vision {
+			checkJSON(t, m[1].Content, `[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}]`)
+			checkJSON(t, m[5].Content, `[{"type":"text","text":"Image from tool call a"},{"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}},{"type":"text","text":"Image from tool call b"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,ZA=="}}]`)
+		} else if strings.Contains(string(data), "base64") || strings.Count(string(data), "image omitted") != 3 {
+			t.Errorf("unexpected fallback: %s", data)
+		}
+	}
+}
+
+func TestLateToolMetadata(t *testing.T) {
+	const stream = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"re","arguments":"{"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]`
+	var got []StreamEvent
+	err := readChat(strings.NewReader(stream), func(e StreamEvent) bool { got = append(got, e); return true })
+	want := []StreamEvent{ToolCallStart{Index: 0, ID: "a", Name: "read"}, ToolCallDelta{Index: 0, Delta: "{}"}, ToolCallEnd{Index: 0, Call: ToolCall{ID: "a", Name: "read", Arguments: jsontext.Value("{}")}}, Done{Reason: StopToolUse}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, %v", got, err)
+	}
+}
+
+func TestStreamBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		name, frame string
+		reason      StopReason
+	}{
+		{"length", `{"choices":[{"finish_reason":"length"}]}`, StopLength},
+		{"partial length", `{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{"}}]},"finish_reason":"length"}]}`, StopLength},
+		{"complete length", `{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"length"}]}`, StopLength},
+		{"normal stop", `{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"stop"}]}`, StopNormal},
+		{"bad finish", `{"choices":[{"finish_reason":"bad"}]}`, ""},
+		{"no calls", `{"choices":[{"finish_reason":"tool_calls"}]}`, ""},
+		{"negative index", `{"choices":[{"delta":{"tool_calls":[{"index":-1}]}}]}`, ""},
+		{"duplicate calls", `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"x","arguments":"{}"}},{"index":1,"id":"a","function":{"name":"x","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var done StopReason
+			err := readChat(strings.NewReader("data: "+test.frame+"\n\ndata: [DONE]"), func(e StreamEvent) bool {
+				if _, ok := e.(ToolCallEnd); ok {
+					t.Error("unexpected completed tool call")
+				}
+				if d, ok := e.(Done); ok {
+					done = d.Reason
+				}
+				return true
+			})
+			if done != test.reason || (err == nil) != (test.reason != "") {
+				t.Fatalf("reason=%q error=%v", done, err)
+			}
+		})
+	}
+}
+
+func TestCancelSameFrame(t *testing.T) {
+	p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"reasoning":"first","content":"second"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var got error
+	for e, err := range p.Stream(ctx, prompt()) {
+		if err != nil {
+			got = err
+			break
+		}
+		if _, ok := e.(ThinkingDelta); ok {
+			cancel()
+		}
+		if _, ok := e.(TextDelta); ok {
+			t.Fatal("received text after cancellation")
+		}
+	}
+	if !errors.Is(got, context.Canceled) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestInvalidRequest(t *testing.T) {
+	for _, r := range []Request{{}, {Model: Model{ID: "demo"}, Messages: []Message{nil}}, {Model: Model{ID: "demo"}, Tools: []Tool{{}}}} {
+		if _, err := chatPayload(r); err == nil {
+			t.Errorf("accepted invalid request %v", r)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, p := range []Provider{NewOpenAI(OpenAIConfig{}, nil), &FakeProvider{}} {
+		events, err := collect(ctx, p, prompt())
+		if !errors.Is(err, context.Canceled) || len(events) > 0 {
+			t.Fatalf("got %v %v", events, err)
+		}
+	}
+}
