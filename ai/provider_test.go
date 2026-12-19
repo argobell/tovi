@@ -1,10 +1,63 @@
 package ai
 
 import (
+	"context"
 	"encoding/json/v2"
+	"errors"
 	"reflect"
 	"testing"
 )
+
+func collect(ctx context.Context, p Provider, r Request) ([]StreamEvent, error) {
+	var events []StreamEvent
+	for e, err := range p.Stream(ctx, r) {
+		if err != nil {
+			return events, err
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
+
+func TestFakeProvider(t *testing.T) {
+	fault := errors.New("offline")
+	p := &FakeProvider{Responses: []FakeResponse{
+		{Events: []StreamEvent{Start{}, TextDelta{"hi"}, Done{Reason: StopNormal}}},
+		{Events: []StreamEvent{Start{}}, Err: fault},
+	}}
+	req := Request{Model: Model{ID: "test"}, System: "instructions"}
+	events, err := collect(t.Context(), p, req)
+	if err != nil || len(events) != 3 || events[1] != (TextDelta{"hi"}) {
+		t.Fatalf("%v %v", events, err)
+	}
+	events, err = collect(t.Context(), p, Request{})
+	if !errors.Is(err, fault) || len(events) != 1 || len(p.Calls) != 2 || p.Calls[0].System != "instructions" {
+		t.Fatalf("%v %v %v", events, err, p.Calls)
+	}
+	if _, err := collect(t.Context(), p, req); err == nil {
+		t.Fatal("empty script succeeded")
+	}
+}
+
+func TestFakeCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := &FakeProvider{Responses: []FakeResponse{{Events: []StreamEvent{Start{}, Done{Reason: StopNormal}}}}}
+	var got error
+	for e, err := range p.Stream(ctx, Request{}) {
+		if err != nil {
+			got = err
+			break
+		}
+		if e != (Start{}) {
+			t.Fatalf("event after cancellation: %v", e)
+		}
+		cancel()
+	}
+	if !errors.Is(got, context.Canceled) {
+		t.Fatalf("error = %v", got)
+	}
+}
 
 func TestResponseMetadata(t *testing.T) {
 	m := NewAssistantMessage(TextContent{Text: "answer"})
