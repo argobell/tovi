@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - if: runner.os == 'Linux'
+        run: |
+          make check
+          go test -race ./...
+      - if: runner.os == 'Windows'
+        run: go test ./...
+      - if: runner.os == 'Windows'
+        run: go build -o bin/ .
+      - run: ./bin/tovi --help
+      - run: ./bin/tovi --version
