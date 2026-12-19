@@ -15,11 +15,19 @@
 
 ## Status
 
-Tovi is in planning. There is no executable yet.
+Tovi currently supports help and version output. Prompt execution is still in development.
 
-The first milestone is a single command that takes a request, reads or edits project files with your permission and streams an answer. Later milestones add resumable conversations and an interactive terminal interface.
+## Build from source
 
-Follow [issue #1](https://github.com/argobell/tovi/issues/1) for the implementation plan and acceptance criteria.
+From the repository root, use Go 1.27.5 or later to build and run Tovi.
+
+```sh
+go build -o bin/ .
+./bin/tovi --help
+./bin/tovi --version
+```
+
+On Windows, run `bin\tovi.exe`. See the [project foundation notes](notes/00-project-foundation.md) for the CLI design and test commands.
 
 ## Acknowledgments
 
