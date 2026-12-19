@@ -39,6 +39,9 @@ type UserMessage struct {
 }
 
 type AssistantMessage struct {
+	Model        string                   `json:"model,omitzero"`
+	Provider     string                   `json:"provider,omitzero"`
+	Usage        *Usage                   `json:"usage,omitzero"`
 	Content      Blocks[AssistantContent] `json:"content"`
 	StopReason   StopReason               `json:"stopReason"`
 	ErrorMessage string                   `json:"errorMessage,omitempty"`
