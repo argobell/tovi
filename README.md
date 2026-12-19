@@ -15,7 +15,7 @@
 
 ## Status
 
-The [core types and events](notes/01-core-types-and-events.md) now cover text and image messages, tool calls, results, and agent events. The CLI supports help and version output. Prompt execution is still in development.
+The [core types and events](notes/01-core-types-and-events.md) now cover text and image messages, tool calls, results, and agent events. The [provider layer](notes/02-ai-provider-layer.md) streams OpenAI-compatible Chat Completions and includes an offline example. The CLI currently supports help and version output.
 
 ## Build from source
 
