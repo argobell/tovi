@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -31,18 +30,13 @@ func TestChatStream(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-secret" || r.Header.Get("Content-Type") != "application/json" {
 			t.Error("unexpected request")
 		}
-		data, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Error(err)
-			return
-		}
 		var body map[string]jsontext.Value
-		if err := json.Unmarshal(data, &body); err != nil {
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
 			t.Error(err)
 			return
 		}
 		if string(body["stream"]) != "true" || string(body["stream_options"]) != `{"include_usage":true}` || string(body["model"]) != `"demo"` {
-			t.Errorf("request %s", data)
+			t.Errorf("request %s", body)
 		}
 		fmt.Fprint(w, ": ping\r\n\r\ndata: {\"choices\":\r\ndata: [{\"delta\":{\"reasoning_content\":\"plan\"}}]}\r\n\r\n")
 		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"hi"}}]}
@@ -60,11 +54,14 @@ data: [DONE]
 		t.Fatalf("got %#v, %v", got, err)
 	}
 	m := got[0].(Start).Partial
-	want := AssistantMessage{Model: "demo", Timestamp: m.Timestamp, StopReason: StopNormal,
-		Content: Blocks[AssistantContent]{ThinkingContent{Thinking: "plan"}, TextContent{Text: "hi!"}},
+	if "http://"+m.Provider+"/v1" != p.config.BaseURL {
+		t.Fatalf("missing endpoint identity: %#v", m)
+	}
+	want := AssistantMessage{Model: "demo", Provider: m.Provider, Timestamp: m.Timestamp, StopReason: StopNormal,
+		Content: Blocks[AssistantContent]{ThinkingContent{Thinking: "plan", ThinkingSignature: "reasoning_content"}, TextContent{Text: "hi!"}},
 		Usage:   &Usage{Input: 10, Output: 2, Total: 12, CacheRead: 3}}
 	if m.Timestamp == 0 || !reflect.DeepEqual(*m, want) || !reflect.DeepEqual(got, []StreamEvent{
-		Start{Partial: m}, ThinkingDelta{Partial: m, Delta: "plan"}, TextDelta{Partial: m, Delta: "hi"},
+		Start{Partial: m}, ThinkingDelta{Partial: m, Delta: "plan", ThinkingSignature: "reasoning_content"}, TextDelta{Partial: m, Delta: "hi"},
 		TextDelta{Partial: m, Delta: "!"}, Done{Message: want},
 	}) {
 		t.Fatalf("unexpected stream: %#v", got)
@@ -147,12 +144,14 @@ func TestReleaseStream(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			var got error
+			var live *AssistantMessage
 			for e, err := range p.Stream(ctx, prompt()) {
 				if err != nil {
 					got = err
 					break
 				}
-				if _, ok := e.(TextDelta); ok {
+				if delta, ok := e.(TextDelta); ok {
+					live = delta.Partial
 					if mode == "cancel-and-break" {
 						cancel()
 						break
@@ -162,6 +161,9 @@ func TestReleaseStream(t *testing.T) {
 					}
 					cancel()
 				}
+			}
+			if live == nil || live.Text() != "first" || live.StopReason != StopAborted {
+				t.Fatalf("abandoned response: %+v", live)
 			}
 			if mode == "cancel" && !errors.Is(got, context.Canceled) {
 				t.Fatalf("error=%v", got)
@@ -192,7 +194,7 @@ func TestChatHistory(t *testing.T) {
 	}
 	for _, vision := range []bool{true, false} {
 		req.Model.SupportsImages = vision
-		data, err := chatPayload(req)
+		data, err := buildChatPayload(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,6 +229,116 @@ func TestChatHistory(t *testing.T) {
 	}
 }
 
+func TestThinkingReplay(t *testing.T) {
+	reply := NewAssistantMessage(
+		ThinkingContent{Thinking: "first ", ThinkingSignature: "reasoning_content"},
+		TextContent{Text: "visible"},
+		&ThinkingContent{Thinking: "second", ThinkingSignature: "reasoning_content"},
+		ThinkingContent{Thinking: "a", ThinkingSignature: "reasoning"},
+		ThinkingContent{Thinking: "b", ThinkingSignature: "thinking"},
+		ThinkingContent{Thinking: "private", ThinkingSignature: "thinking", Redacted: true},
+		ThinkingContent{Thinking: "unsigned"},
+		ThinkingContent{Thinking: "unknown", ThinkingSignature: "role"},
+	)
+	const visible = `{"role":"assistant","content":"visible"}`
+	for _, test := range []struct {
+		provider, model, targetProvider, want string
+	}{
+		{"test", "demo", "test", `{"role":"assistant","content":"visible","reasoning_content":"first second","reasoning":"a","thinking":"b"}`},
+		{"other", "demo", "test", visible},
+		{"test", "other", "test", visible},
+		{"", "demo", "", visible},
+		{"test", "", "test", visible},
+	} {
+		reply.Provider, reply.Model = test.provider, test.model
+		req := Request{Model: Model{Provider: test.targetProvider, ID: "demo"}, Messages: []Message{reply}}
+		data, err := buildChatPayload(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Messages []jsontext.Value `json:"messages"`
+		}
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Fatal(err)
+		}
+		checkJSON(t, body.Messages[0], test.want)
+	}
+}
+
+func TestThinkingToolRoundTrip(t *testing.T) {
+	history := make(chan []jsontext.Value, 1)
+	p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []jsontext.Value `json:"messages"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(body.Messages) == 1 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"reasoning_content":"check\n","reasoning":"ignored","thinking":"ignored"}}]}
+
+data: {"choices":[{"delta":{"reasoning_content":"","reasoning":"b","thinking":"ignored"}}]}
+
+data: {"choices":[{"delta":{"reasoning":" c"}}]}
+
+data: {"choices":[{"delta":{"thinking":"d","content":"answer","tool_calls":[{"index":0,"id":"c1","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`)
+			return
+		}
+		history <- body.Messages
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"found"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+	})
+	req := prompt()
+	req.Tools = []Tool{{Name: "lookup", Description: "Look up a value", Parameters: jsontext.Value(`{"type":"object"}`)}}
+	first, err := collect(t.Context(), p, req)
+	if err != nil || len(first) != 10 {
+		t.Fatalf("first reply: %v, %v", first, err)
+	}
+	reply := first[len(first)-1].(Done).Message
+	call := ToolCall{ID: "c1", Name: "lookup", Arguments: jsontext.Value("{}")}
+	want := Blocks[AssistantContent]{
+		ThinkingContent{Thinking: "check\n", ThinkingSignature: "reasoning_content"},
+		ThinkingContent{Thinking: "b c", ThinkingSignature: "reasoning"},
+		ThinkingContent{Thinking: "d", ThinkingSignature: "thinking"},
+		TextContent{Text: "answer"}, call,
+	}
+	if !reflect.DeepEqual(reply.Content, want) {
+		t.Fatalf("content = %#v", reply.Content)
+	}
+	data, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := DecodeMessage(data)
+	if err != nil || !reflect.DeepEqual(saved, reply) {
+		t.Fatalf("restored reply: %#v, %v", saved, err)
+	}
+	req.Messages = append(req.Messages, saved, NewToolResultMessage(call.ID, call.Name, TextContent{Text: "found"}))
+	second, err := collect(t.Context(), p, req)
+	if err != nil || len(second) != 3 || second[2].(Done).Message.Text() != "found" {
+		t.Fatalf("second reply: %v, %v", second, err)
+	}
+	messages := <-history
+	if len(messages) != 3 {
+		t.Fatalf("unexpected history: %s", messages)
+	}
+	checkJSON(t, messages[1], `{
+        "role":"assistant", "content":"answer",
+        "reasoning_content":"check\n", "reasoning":"b c", "thinking":"d",
+        "tool_calls":[{"type":"function","id":"c1","function":{"name":"lookup","arguments":"{}"}}]
+    }`)
+	checkJSON(t, messages[2], `{"role":"tool","tool_call_id":"c1","content":"found"}`)
+}
+
 func TestLateToolMetadata(t *testing.T) {
 	const stream = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"re","arguments":"{"}}]}}]}
 
@@ -234,8 +346,16 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name"
 
 data: [DONE]`
 	var got []StreamEvent
-	err := readChat(strings.NewReader(stream), func(e StreamEvent) bool { got = append(got, e); return true })
-	want := []StreamEvent{ToolCallStart{Index: 0, ID: "a", Name: "read"}, ToolCallDelta{Index: 0, Delta: "{}"}, ToolCallEnd{Index: 0, Call: ToolCall{ID: "a", Name: "read", Arguments: jsontext.Value("{}")}}, Done{Message: AssistantMessage{StopReason: StopToolUse}}}
+	builder := newAssistantMessageBuilder(Model{})
+	err := readChatStream(strings.NewReader(stream), builder, func(e StreamEvent) bool { got = append(got, e); return true })
+	m := &builder.message
+	call := ToolCall{ID: "a", Name: "read", Arguments: jsontext.Value("{}")}
+	want := []StreamEvent{
+		ToolCallStart{Partial: m, Index: 0, ID: "a", Name: "read"},
+		ToolCallDelta{Partial: m, Index: 0, Delta: "{}"},
+		ToolCallEnd{Partial: m, Index: 0, Call: call},
+		Done{Message: AssistantMessage{Content: Blocks[AssistantContent]{call}, Timestamp: m.Timestamp, StopReason: StopToolUse}},
+	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, %v", got, err)
 	}
@@ -258,7 +378,7 @@ func TestStreamBoundaries(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var done StopReason
-			err := readChat(strings.NewReader("data: "+test.frame+"\n\ndata: [DONE]"), func(e StreamEvent) bool {
+			err := readChatStream(strings.NewReader("data: "+test.frame+"\n\ndata: [DONE]"), newAssistantMessageBuilder(Model{}), func(e StreamEvent) bool {
 				if _, ok := e.(ToolCallEnd); ok {
 					t.Error("unexpected completed tool call")
 				}
@@ -285,17 +405,22 @@ data: [DONE]
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var got error
+	var live *AssistantMessage
 	for e, err := range p.Stream(ctx, prompt()) {
 		if err != nil {
 			got = err
 			break
 		}
-		if _, ok := e.(ThinkingDelta); ok {
+		if thought, ok := e.(ThinkingDelta); ok {
+			live = thought.Partial
 			cancel()
 		}
 		if _, ok := e.(TextDelta); ok {
 			t.Fatal("received text after cancellation")
 		}
+	}
+	if live == nil || live.Text() != "" || live.StopReason != StopAborted {
+		t.Fatalf("unexpected partial after cancellation: %#v", live)
 	}
 	if !errors.Is(got, context.Canceled) {
 		t.Fatalf("got %v", got)
@@ -303,8 +428,15 @@ data: [DONE]
 }
 
 func TestInvalidRequest(t *testing.T) {
+	for _, reason := range []StopReason{StopPending, StopError, StopAborted} {
+		req := prompt()
+		req.Messages = append(req.Messages, AssistantMessage{StopReason: reason})
+		if _, err := buildChatPayload(req); err == nil {
+			t.Errorf("accepted %q response in history", reason)
+		}
+	}
 	for _, r := range []Request{{}, {Model: Model{ID: "demo"}, Messages: []Message{nil}}, {Model: Model{ID: "demo"}, Tools: []Tool{{}}}} {
-		if _, err := chatPayload(r); err == nil {
+		if _, err := buildChatPayload(r); err == nil {
 			t.Errorf("accepted invalid request %v", r)
 		}
 	}
@@ -315,5 +447,19 @@ func TestInvalidRequest(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || len(events) > 0 {
 			t.Fatalf("got %v %v", events, err)
 		}
+	}
+}
+
+func TestChatInterrupted(t *testing.T) {
+	p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"part\"}}]}\n\n")
+	})
+	events, err := collect(t.Context(), p, prompt())
+	if err == nil || len(events) != 2 {
+		t.Fatalf("truncated stream: %v, %v", events, err)
+	}
+	live := events[0].(Start).Partial
+	if live.StopReason != StopError || live.Text() != "part" || live.ErrorMessage != err.Error() {
+		t.Fatalf("lost partial: %+v", live)
 	}
 }

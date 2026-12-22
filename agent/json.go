@@ -15,6 +15,10 @@ type eventJSON[T any] struct {
 	Fields T         `json:",embed"`
 }
 
+func tagged[T any](kind EventType, fields T) eventJSON[T] {
+	return eventJSON[T]{kind, fields}
+}
+
 func (e AgentStartEvent) MarshalJSON() ([]byte, error) {
 	return json.Marshal(eventJSON[struct{}]{Type: e.Type()})
 }
@@ -29,14 +33,14 @@ func (e AgentEndEvent) MarshalJSON() ([]byte, error) {
 		}
 	}
 	type fields AgentEndEvent
-	return json.Marshal(eventJSON[fields]{e.Type(), fields(e)})
+	return json.Marshal(tagged(e.Type(), fields(e)))
 }
 func (e TurnEndEvent) MarshalJSON() ([]byte, error) {
 	if missing(e.Message) {
 		return nil, errors.New("missing turn message")
 	}
 	type fields TurnEndEvent
-	return json.Marshal(eventJSON[fields]{e.Type(), fields(e)})
+	return json.Marshal(tagged(e.Type(), fields(e)))
 }
 
 func missing(m ai.Message) bool {
@@ -48,11 +52,10 @@ func marshalMessage(kind EventType, m ai.Message) ([]byte, error) {
 	if missing(m) {
 		return nil, errors.New("missing event message")
 	}
-	return json.Marshal(eventJSON[messageFields]{kind, messageFields{m}})
+	return json.Marshal(tagged(kind, messageFields{m}))
 }
-func (e MessageStartEvent) MarshalJSON() ([]byte, error)  { return marshalMessage(e.Type(), e.Message) }
-func (e MessageUpdateEvent) MarshalJSON() ([]byte, error) { return marshalMessage(e.Type(), e.Message) }
-func (e MessageEndEvent) MarshalJSON() ([]byte, error)    { return marshalMessage(e.Type(), e.Message) }
+func (e MessageStartEvent) MarshalJSON() ([]byte, error) { return marshalMessage(e.Type(), e.Message) }
+func (e MessageEndEvent) MarshalJSON() ([]byte, error)   { return marshalMessage(e.Type(), e.Message) }
 
 func validateCall(id, name string, args jsontext.Value) error {
 	return (ai.ToolCall{ID: id, Name: name, Arguments: args}).Validate()
@@ -62,7 +65,7 @@ func (e ToolExecutionStartEvent) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	type fields ToolExecutionStartEvent
-	return json.Marshal(eventJSON[fields]{e.Type(), fields(e)})
+	return json.Marshal(tagged(e.Type(), fields(e)))
 }
 func (e ToolExecutionUpdateEvent) MarshalJSON() ([]byte, error) {
 	if err := validateCall(e.ToolCallID, e.ToolName, e.Args); err != nil {
@@ -72,7 +75,7 @@ func (e ToolExecutionUpdateEvent) MarshalJSON() ([]byte, error) {
 		return nil, errors.New("only final results carry errors")
 	}
 	type fields ToolExecutionUpdateEvent
-	return json.Marshal(eventJSON[fields]{e.Type(), fields(e)})
+	return json.Marshal(tagged(e.Type(), fields(e)))
 }
 
 type endFields struct {
@@ -86,7 +89,7 @@ func (e ToolExecutionEndEvent) MarshalJSON() ([]byte, error) {
 	if e.ToolCallID == "" || e.ToolName == "" {
 		return nil, errors.New("missing tool ID or name")
 	}
-	return json.Marshal(eventJSON[endFields]{e.Type(), endFields{e.ToolCallID, e.ToolName, e.Result, &e.Result.IsError}})
+	return json.Marshal(tagged(e.Type(), endFields{e.ToolCallID, e.ToolName, e.Result, &e.Result.IsError}))
 }
 
 func decodeMessage[T ai.Message](data []byte, dst *T) error {
@@ -104,10 +107,10 @@ func decodeMessage[T ai.Message](data []byte, dst *T) error {
 
 var messages = json.WithUnmarshalers(json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeMessage[ai.Message]),
+	json.UnmarshalFunc(decodeMessage[ai.AssistantMessage]),
 	json.UnmarshalFunc(decodeMessage[ai.ToolResultMessage]),
 ))
 
-// DecodeEvent selects a concrete payload and restores nested messages.
 func DecodeEvent(data []byte) (Event, error) {
 	var wire eventJSON[jsontext.Value]
 	if err := json.Unmarshal(data, &wire); err != nil {
@@ -143,7 +146,20 @@ func DecodeEvent(data []byte) (Event, error) {
 			return nil, errors.New("missing turn message or results")
 		}
 		return e, nil
-	case MessageStart, MessageUpdate, MessageEnd:
+	case MessageUpdate:
+		var fields updateFields[jsontext.Value]
+		if err := decode(&fields); err != nil {
+			return nil, err
+		}
+		if fields.Message == nil {
+			return nil, errors.New("missing assistant message")
+		}
+		update, err := decodeUpdate(fields.Event, fields.Message)
+		if err != nil {
+			return nil, err
+		}
+		return MessageUpdateEvent{Message: fields.Message, Event: update}, nil
+	case MessageStart, MessageEnd:
 		var f messageFields
 		if err := decode(&f); err != nil {
 			return nil, err
@@ -151,14 +167,10 @@ func DecodeEvent(data []byte) (Event, error) {
 		if f.Message == nil {
 			return nil, errors.New("missing message")
 		}
-		switch wire.Type {
-		case MessageStart:
+		if wire.Type == MessageStart {
 			return MessageStartEvent(f), nil
-		case MessageUpdate:
-			return MessageUpdateEvent(f), nil
-		default:
-			return MessageEndEvent(f), nil
 		}
+		return MessageEndEvent(f), nil
 	case ToolExecutionStart:
 		var e ToolExecutionStartEvent
 		if err := decode(&e); err != nil {

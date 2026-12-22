@@ -1,6 +1,5 @@
 package ai
 
-// Model describes a selected model. Zero limits mean unknown.
 type Model struct {
 	ID             string
 	Provider       string
@@ -9,7 +8,6 @@ type Model struct {
 	SupportsImages bool
 }
 
-// Usage counts tokens reported by the provider. CacheRead is part of Input.
 type Usage struct {
 	Input     int `json:"input"`
 	Output    int `json:"output"`

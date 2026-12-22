@@ -31,7 +31,7 @@ func main() {
         {Events: []ai.StreamEvent{
             ai.Start{},
             ai.TextDelta{Delta: "Hello!"},
-            ai.Done{Message: ai.AssistantMessage{StopReason: ai.StopNormal}},
+            ai.Done{},
         }},
     }}
     req := ai.Request{
@@ -58,9 +58,10 @@ func main() {
 The example prints each new fragment as it arrives and saves the completed
 reply once. The next request can use that history directly.
 
-The fake builds the reply from the request model and scripted updates.
-Supply events as values. Only the stop reason and optional usage come
-from the scripted `Done.Message`.
+Supply fake events as values. `ai.Done{}` completes the assembled reply
+with `StopNormal`. To script a specific final reply, set `Done.Message`.
+A nil `Content` keeps the assembled blocks. An explicit empty slice clears
+them. The fake fills in any missing timestamp, model ID and provider.
 
 Each iteration over a fake stream consumes one scripted response and records
 the request in `Calls`. Set `FakeResponse.Err` to simulate a failure after
@@ -85,7 +86,8 @@ provider := ai.NewOpenAI(config, nil)
 ```
 
 Passing nil selects the default HTTP client. Use a context deadline or inject
-an HTTP client with a timeout. Breaking out of the loop closes the response.
+an HTTP client with a timeout. Breaking before `Done` closes the response
+and marks the live message as `aborted` without another event.
 Cancellation returns the context error. HTTP failures report the status code
 without echoing the response body.
 
@@ -109,7 +111,7 @@ request and stops reading when the consumer exits.
 | --- | --- |
 | `Start` | The endpoint accepted the request. |
 | `TextDelta` | Append visible text. |
-| `ThinkingDelta` | A compatible endpoint supplied reasoning text. |
+| `ThinkingDelta` | Read the reasoning fragment and its source field in `ThinkingSignature`. |
 | `ToolCallStart` | Begin a call at the given index. |
 | `ToolCallDelta` | Append a fragment of its JSON arguments. |
 | `ToolCallEnd` | The complete call has valid JSON object arguments. |
@@ -119,22 +121,49 @@ From `Start` through the last update, `Partial` points to the same live
 assistant message. Read it during the iteration to redraw the reply so far.
 Treat it as read-only. If another goroutine needs an earlier version, copy
 the data it needs before advancing the stream. Only `Done.Message` confirms
-that the response finished successfully.
+that the response finished successfully. The adapter rejects history
+containing a `pending`, `error` or `aborted` assistant message.
 
 Consecutive text fragments form one block. Switching between text and
 thinking starts a new block. Tool argument fragments stay out of the
 message until `ToolCallEnd` supplies the validated call.
 
-Fragments for different calls may interleave. The adapter groups them by
-index and buffers arguments until the call ID and name arrive. Once
+Fragments for different calls may interleave. `Index` identifies a call
+within the response, independently of its position in `Partial.Content`.
+The adapter buffers arguments until the call ID and name arrive. Once
 `ToolCallStart` announces them, both must stay the same. Only a
 `tool_calls` finish produces completed calls, after the whole batch validates.
 A `length` finish preserves the limit signal even with incomplete arguments.
 
 The adapter waits for `[DONE]` after the finish reason because usage can arrive
 in a separate frame. Cached tokens are included in the input count.
-A truncated stream or malformed call returns an error without a successful
-`Done` event.
+If the stream fails after `Start`, the live message keeps its content and
+records the error in `ErrorMessage`. Cancellation and deadlines set
+`StopAborted`. Other failures set `StopError`. The iterator returns the
+error without emitting `Done`. A stream that ends early returns
+`io.ErrUnexpectedEOF`.
+
+## Replaying thinking content
+
+Some endpoints need the model's earlier reasoning when you send back a tool
+result. Set `Model.ID` on each request. Append
+`Done.Message` to the history before the tool result. Calling `Text()` alone
+would lose the reasoning and tool calls.
+
+If `Model.Provider` is empty, the OpenAI adapter uses the endpoint host
+including any explicit port. When services share a gateway, give each
+service a distinct, stable `Model.Provider` so their histories stay separate.
+
+For Chat Completions, `ThinkingSignature` records the field that supplied
+the fragment. If a frame carries several aliases, the adapter checks
+`reasoning_content`, `reasoning` and `thinking` in order and uses the
+first non-empty value.
+A change of field starts a new thinking block.
+
+When the provider and model ID match, the adapter joins blocks for each
+field in order, preserving whitespace. It skips redacted blocks and blocks
+with missing or unrecognized signatures. A different provider or model ID
+also skips replay, as does a saved message with no provider.
 
 ## Build and test
 
@@ -145,6 +174,8 @@ go test -race ./...
 ```
 
 The HTTP tests run against temporary loopback servers. They need no API key.
+`TestThinkingToolRoundTrip` saves a reply as JSON, reloads it and checks
+the next request for the reasoning field, tool call and matching result.
 
 ## What's next
 
