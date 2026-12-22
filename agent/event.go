@@ -62,7 +62,12 @@ type MessageStartEvent messageFields
 func (MessageStartEvent) event()          {}
 func (MessageStartEvent) Type() EventType { return MessageStart }
 
-type MessageUpdateEvent messageFields
+// MessageUpdateEvent pairs a live assistant message with the update that changed it.
+// Event is nil for older records that contain only a message.
+type MessageUpdateEvent struct {
+	Message *ai.AssistantMessage
+	Event   ai.StreamEvent
+}
 
 func (MessageUpdateEvent) event()          {}
 func (MessageUpdateEvent) Type() EventType { return MessageUpdate }
