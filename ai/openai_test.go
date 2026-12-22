@@ -56,9 +56,18 @@ data: [DONE]
 `)
 	})
 	got, err := collect(t.Context(), p, prompt())
-	want := []StreamEvent{Start{}, ThinkingDelta{"plan"}, TextDelta{"hi"}, TextDelta{"!"}, Done{Reason: StopNormal, Usage: &Usage{Input: 10, Output: 2, Total: 12, CacheRead: 3}}}
-	if err != nil || !reflect.DeepEqual(got, want) {
+	if err != nil || len(got) != 5 {
 		t.Fatalf("got %#v, %v", got, err)
+	}
+	m := got[0].(Start).Partial
+	want := AssistantMessage{Model: "demo", Timestamp: m.Timestamp, StopReason: StopNormal,
+		Content: Blocks[AssistantContent]{ThinkingContent{Thinking: "plan"}, TextContent{Text: "hi!"}},
+		Usage:   &Usage{Input: 10, Output: 2, Total: 12, CacheRead: 3}}
+	if m.Timestamp == 0 || !reflect.DeepEqual(*m, want) || !reflect.DeepEqual(got, []StreamEvent{
+		Start{Partial: m}, ThinkingDelta{Partial: m, Delta: "plan"}, TextDelta{Partial: m, Delta: "hi"},
+		TextDelta{Partial: m, Delta: "!"}, Done{Message: want},
+	}) {
+		t.Fatalf("unexpected stream: %#v", got)
 	}
 }
 
@@ -76,12 +85,16 @@ data: [DONE]
 	if err != nil || len(got) != 10 {
 		t.Fatalf("%#v, %v", got, err)
 	}
-	if got[1] != (ToolCallStart{Index: 0, ID: "a", Name: "read"}) || got[5] != (ToolCallDelta{Index: 1, Delta: "}"}) {
+	m := got[0].(Start).Partial
+	if got[1] != (ToolCallStart{Partial: m, Index: 0, ID: "a", Name: "read"}) || got[5] != (ToolCallDelta{Partial: m, Index: 1, Delta: "}"}) {
 		t.Fatalf("deltas: %#v", got)
 	}
 	first := got[7].(ToolCallEnd)
 	second := got[8].(ToolCallEnd)
-	if first.Call.ID != "a" || string(first.Call.Arguments) != `{"n":9007199254740993}` || second.Call.ID != "b" || string(second.Call.Arguments) != "{}" || got[9].(Done).Reason != StopToolUse {
+	if first.Partial != m || second.Partial != m || !reflect.DeepEqual(got[9].(Done).Message.ToolCalls(), []ToolCall{first.Call, second.Call}) {
+		t.Fatalf("unexpected calls: %#v", got)
+	}
+	if first.Call.ID != "a" || string(first.Call.Arguments) != `{"n":9007199254740993}` || second.Call.ID != "b" || string(second.Call.Arguments) != "{}" || got[9].(Done).Message.StopReason != StopToolUse {
 		t.Fatalf("%#v", got)
 	}
 }
@@ -222,7 +235,7 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name"
 data: [DONE]`
 	var got []StreamEvent
 	err := readChat(strings.NewReader(stream), func(e StreamEvent) bool { got = append(got, e); return true })
-	want := []StreamEvent{ToolCallStart{Index: 0, ID: "a", Name: "read"}, ToolCallDelta{Index: 0, Delta: "{}"}, ToolCallEnd{Index: 0, Call: ToolCall{ID: "a", Name: "read", Arguments: jsontext.Value("{}")}}, Done{Reason: StopToolUse}}
+	want := []StreamEvent{ToolCallStart{Index: 0, ID: "a", Name: "read"}, ToolCallDelta{Index: 0, Delta: "{}"}, ToolCallEnd{Index: 0, Call: ToolCall{ID: "a", Name: "read", Arguments: jsontext.Value("{}")}}, Done{Message: AssistantMessage{StopReason: StopToolUse}}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, %v", got, err)
 	}
@@ -250,7 +263,7 @@ func TestStreamBoundaries(t *testing.T) {
 					t.Error("unexpected completed tool call")
 				}
 				if d, ok := e.(Done); ok {
-					done = d.Reason
+					done = d.Message.StopReason
 				}
 				return true
 			})

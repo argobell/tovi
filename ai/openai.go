@@ -34,13 +34,14 @@ func NewOpenAI(config OpenAIConfig, client *http.Client) *OpenAI {
 
 func (p *OpenAI) Stream(ctx context.Context, r Request) iter.Seq2[StreamEvent, error] {
 	return func(yield func(StreamEvent, error) bool) {
+		response := newResponse(r.Model)
 		// The consumer may cancel or break between two deltas in one frame.
 		emit := func(e StreamEvent) bool {
 			if err := ctx.Err(); err != nil {
 				yield(nil, err)
 				return false
 			}
-			return yield(e, nil)
+			return yield(response.update(e), nil)
 		}
 		if err := p.stream(ctx, r, emit); err != nil {
 			yield(nil, cmp.Or(ctx.Err(), err))
@@ -217,17 +218,17 @@ type chatChunk struct {
 // readChat consumes SSE frames until the terminal marker. The usage-only
 // frame can arrive after finish_reason, so delay Done until then.
 func readChat(body io.Reader, emit func(StreamEvent) bool) error {
-	var done Done
+	var final AssistantMessage
 	calls := make(map[int]ToolCall)
 	for data, err := range frames(body) {
 		if err != nil {
 			return err
 		}
 		if data == "[DONE]" {
-			if done.Reason == "" {
+			if final.StopReason == "" {
 				return io.ErrUnexpectedEOF
 			}
-			emit(done)
+			emit(Done{Message: final})
 			return nil
 		}
 		var chunk chatChunk
@@ -238,20 +239,20 @@ func readChat(body io.Reader, emit func(StreamEvent) bool) error {
 			return errors.New("provider reported a stream error")
 		}
 		if u := chunk.Usage; u != nil {
-			done.Usage = &Usage{Input: u.Input, Output: u.Output, CacheRead: u.Details.Cached, Total: u.Total}
+			final.Usage = &Usage{Input: u.Input, Output: u.Output, CacheRead: u.Details.Cached, Total: u.Total}
 		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
 		choice := chunk.Choices[0]
-		if done.Reason != "" || choice.Index != 0 || len(chunk.Choices) != 1 {
+		if final.StopReason != "" || choice.Index != 0 || len(chunk.Choices) != 1 {
 			return errors.New("unexpected chat choice")
 		}
 		d := choice.Delta
-		if thought := cmp.Or(d.Thinking, d.Reasoning); thought != "" && !emit(ThinkingDelta{thought}) {
+		if thought := cmp.Or(d.Thinking, d.Reasoning); thought != "" && !emit(ThinkingDelta{Delta: thought}) {
 			return nil
 		}
-		if d.Content != "" && !emit(TextDelta{d.Content}) {
+		if d.Content != "" && !emit(TextDelta{Delta: d.Content}) {
 			return nil
 		}
 		for _, part := range d.Calls {
@@ -290,16 +291,16 @@ func readChat(body io.Reader, emit func(StreamEvent) bool) error {
 		case "":
 			continue
 		case "stop":
-			done.Reason = StopNormal
+			final.StopReason = StopNormal
 			continue
 		case "length":
-			done.Reason = StopLength
+			final.StopReason = StopLength
 			continue
 		case "tool_calls":
 			if len(calls) == 0 {
 				return errors.New("missing tool calls")
 			}
-			done.Reason = StopToolUse
+			final.StopReason = StopToolUse
 		default:
 			return errors.New("unsupported chat finish reason")
 		}
