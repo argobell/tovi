@@ -111,7 +111,6 @@ var messages = json.WithUnmarshalers(json.JoinUnmarshalers(
 	json.UnmarshalFunc(decodeMessage[ai.ToolResultMessage]),
 ))
 
-// DecodeEvent selects a concrete payload and restores nested messages.
 func DecodeEvent(data []byte) (Event, error) {
 	var wire eventJSON[jsontext.Value]
 	if err := json.Unmarshal(data, &wire); err != nil {

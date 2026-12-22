@@ -9,11 +9,6 @@ import (
 	"strings"
 )
 
-// StreamEvent is a provider update. A successful stream starts with Start
-// and ends with Done. Index identifies a tool call within this response.
-// It is independent of the positions in Partial.Content.
-// Partial is a read-only view shared by all updates in a response. It changes
-// as the stream advances. Use Done.Message for the completed transcript entry.
 type StreamEvent interface{ streamEvent() }
 
 type Start struct {
@@ -24,7 +19,6 @@ type TextDelta struct {
 	Delta   string
 }
 
-// ThinkingDelta carries a reasoning fragment and provider metadata for replay.
 type ThinkingDelta struct {
 	Partial           *AssistantMessage
 	Delta             string
@@ -58,7 +52,6 @@ func (ToolCallDelta) streamEvent() {}
 func (ToolCallEnd) streamEvent()   {}
 func (Done) streamEvent()          {}
 
-// assistantMessageBuilder accumulates one reply as the provider streams updates.
 type assistantMessageBuilder struct {
 	message AssistantMessage
 	block   strings.Builder
@@ -109,7 +102,6 @@ func (b *assistantMessageBuilder) finish(reason StopReason, usage *Usage) Done {
 	return Done{Message: b.message}
 }
 
-// Both providers stop immediately if the consumer breaks or cancels between deltas.
 func streamResponse(ctx context.Context, model Model, run func(*assistantMessageBuilder, func(StreamEvent) bool) error) iter.Seq2[StreamEvent, error] {
 	return func(yield func(StreamEvent, error) bool) {
 		if err := ctx.Err(); err != nil {
@@ -128,13 +120,11 @@ func streamResponse(ctx context.Context, model Model, run func(*assistantMessage
 		})
 		if stopped {
 			if b.message.StopReason == StopPending {
-				// A consumer that broke early cannot receive another event.
 				b.message.StopReason = StopAborted
 				b.message.ErrorMessage = cmp.Or(ctx.Err(), context.Canceled).Error()
 			}
 			return
 		}
-		// A producer that returned without Done left a truncated response.
 		err = cmp.Or(ctx.Err(), err, io.ErrUnexpectedEOF)
 		b.message.StopReason = StopError
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

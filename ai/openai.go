@@ -17,14 +17,11 @@ import (
 	"strings"
 )
 
-// OpenAI streams responses from a Chat Completions endpoint.
 type OpenAI struct {
 	config OpenAIConfig
 	client *http.Client
 }
 
-// NewOpenAI uses http.DefaultClient when client is nil. Set a context deadline
-// or supply a client with a timeout to limit the duration of a stream.
 func NewOpenAI(config OpenAIConfig, client *http.Client) *OpenAI {
 	if client == nil {
 		client = http.DefaultClient
@@ -83,7 +80,6 @@ type chatReasoningFields struct {
 	Thinking         string `json:"thinking,omitempty"`
 }
 
-// Some endpoints send the same fragment under multiple field names.
 func (t chatReasoningFields) thinkingDelta() (delta, signature string) {
 	switch {
 	case t.ReasoningContent != "":
@@ -134,8 +130,6 @@ func buildChatPayload(r Request) ([]byte, error) {
 	if r.System != "" {
 		messages = append(messages, chatMessage{Role: "system", Content: r.System})
 	}
-	// Chat accepts images on user messages. Keep parallel tool replies together
-	// before forwarding any images as a follow-up user message.
 	var pending []any
 	flush := func() {
 		if len(pending) > 0 {
@@ -249,8 +243,6 @@ type chatCompletionChunk struct {
 	} `json:"usage"`
 }
 
-// readChatStream consumes SSE frames until the terminal marker. The usage-only
-// frame can arrive after finish_reason, so delay Done until then.
 func readChatStream(body io.Reader, b *assistantMessageBuilder, emit func(StreamEvent) bool) error {
 	var reason StopReason
 	var usage *Usage
@@ -335,7 +327,6 @@ func readChatStream(body io.Reader, b *assistantMessageBuilder, emit func(Stream
 	return io.ErrUnexpectedEOF
 }
 
-// Chat Completions identifies interleaved calls by index, even before IDs arrive.
 type chatToolCalls map[int]ToolCall
 
 func (calls chatToolCalls) addDelta(part chatToolCallDelta) (start bool, arguments string, err error) {
@@ -360,7 +351,6 @@ func (calls chatToolCalls) addDelta(part chatToolCallDelta) (start bool, argumen
 		return false, "", nil
 	}
 	if !started {
-		// Include arguments received before the ID or name.
 		args = string(call.Arguments)
 	}
 	return !started, args, nil
@@ -381,7 +371,6 @@ func (calls chatToolCalls) validate(indices []int) error {
 	return nil
 }
 
-// sseFrames joins consecutive data lines and ignores SSE comments and metadata.
 func sseFrames(r io.Reader) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		scanner := bufio.NewScanner(r)

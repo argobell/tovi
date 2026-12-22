@@ -8,14 +8,11 @@ import (
 	"slices"
 )
 
-// FakeProvider replays one script per request in sequential tests.
 type FakeProvider struct {
 	Responses []FakeResponse
 	Calls     []Request
 }
 
-// FakeResponse replays updates by value. A full Done message is authoritative.
-// Omit its content to keep the blocks assembled from preceding updates.
 type FakeResponse struct {
 	Events []StreamEvent
 	Err    error

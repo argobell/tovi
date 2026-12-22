@@ -1,4 +1,3 @@
-// Package agent defines portable tool and event contracts.
 package agent
 
 import (
@@ -7,7 +6,6 @@ import (
 	"github.com/argobell/tovi/ai"
 )
 
-// Event describes one step in a run.
 type Event interface {
 	event()
 	Type() EventType
@@ -62,8 +60,6 @@ type MessageStartEvent messageFields
 func (MessageStartEvent) event()          {}
 func (MessageStartEvent) Type() EventType { return MessageStart }
 
-// MessageUpdateEvent pairs a live assistant message with the update that changed it.
-// Event is nil for older records that contain only a message.
 type MessageUpdateEvent struct {
 	Message *ai.AssistantMessage
 	Event   ai.StreamEvent
@@ -102,7 +98,6 @@ type ToolExecutionEndEvent struct {
 	Result     ToolResult `json:"result"`
 }
 
-// NewToolExecutionEndEvent associates a final result with its call.
 func NewToolExecutionEndEvent(call ai.ToolCall, result ToolResult) ToolExecutionEndEvent {
 	return ToolExecutionEndEvent{ToolCallID: call.ID, ToolName: call.Name, Result: result}
 }

@@ -36,7 +36,6 @@ func (v ToolCall) MarshalJSON() ([]byte, error) {
 	return json.Marshal(blockJSON[fields]{"toolCall", fields(v)})
 }
 
-// DecodeContent validates input once, including image data and tool arguments.
 func DecodeContent(data []byte) (Content, error) {
 	var b blockJSON[jsontext.Value]
 	if err := json.Unmarshal(data, &b); err != nil {
@@ -105,7 +104,6 @@ func decodeBlock[T Content](data []byte, dst *T) error {
 	return nil
 }
 
-// A nil pointer inside an interface would silently encode as JSON null.
 func (blocks Blocks[T]) MarshalJSON() ([]byte, error) {
 	for i, b := range blocks {
 		v := reflect.ValueOf(b)
@@ -149,7 +147,6 @@ func (m ToolResultMessage) MarshalJSON() ([]byte, error) {
 	return json.Marshal(messageJSON[fields]{m.Role(), fields(m)})
 }
 
-// DecodeMessage selects a role before decoding its permitted fields.
 func DecodeMessage(data []byte) (Message, error) {
 	var head struct {
 		Role      Role           `json:"role"`

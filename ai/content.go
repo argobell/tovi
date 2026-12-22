@@ -1,4 +1,3 @@
-// Package ai defines the messages and tools shared by model providers.
 package ai
 
 import (
@@ -9,7 +8,6 @@ import (
 	"strings"
 )
 
-// Blocks keeps content in order and restricts each element to its role.
 type Blocks[T Content] []T
 
 type Content interface {
@@ -36,7 +34,6 @@ type TextContent struct {
 	TextSignature string `json:"textSignature,omitempty"`
 }
 
-// ImageContent carries base64 data without a data URL prefix.
 type ImageContent struct {
 	Data     string `json:"data"`
 	MIMEType string `json:"mimeType"`

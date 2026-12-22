@@ -5,7 +5,6 @@ import (
 	"errors"
 )
 
-// Tool describes a tool to the model. Execution belongs to the agent.
 type Tool struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
@@ -22,7 +21,6 @@ func (t Tool) Validate() error {
 	return nil
 }
 
-// ToolCall preserves arguments until the tool can decode its own schema.
 type ToolCall struct {
 	ID               string         `json:"id"`
 	Name             string         `json:"name"`

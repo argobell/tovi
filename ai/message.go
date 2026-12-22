@@ -31,7 +31,6 @@ func (r StopReason) complete() bool {
 	return r == StopNormal || r == StopLength || r == StopToolUse
 }
 
-// Message is one entry in a transcript. Timestamps are Unix milliseconds.
 type Message interface {
 	message()
 	Role() Role
@@ -83,7 +82,6 @@ func (m UserMessage) Text() string       { return text(m.Content) }
 func (m AssistantMessage) Text() string  { return text(m.Content) }
 func (m ToolResultMessage) Text() string { return text(m.Content) }
 
-// Messages and content blocks may be supplied by value or by pointer.
 func valueAs[T any](block any) (T, bool) {
 	if ptr, ok := block.(*T); ok && ptr != nil {
 		return *ptr, true

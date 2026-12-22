@@ -21,8 +21,6 @@ func (r ToolResult) Message(call ai.ToolCall) ai.ToolResultMessage {
 	return m
 }
 
-// Tool reports progress through an optional callback. Return a failed result
-// for errors the model can act on, and a Go error for cancellation or faults.
 type Tool interface {
 	Definition() ai.Tool
 	Execute(ctx context.Context, call ai.ToolCall, onUpdate func(ToolResult)) (ToolResult, error)

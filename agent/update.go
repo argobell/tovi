@@ -9,7 +9,6 @@ import (
 	"github.com/argobell/tovi/ai"
 )
 
-// Store the live message once. Each update refers back to it on decode.
 type updateFields[T any] struct {
 	Message *ai.AssistantMessage `json:"message"`
 	Event   T                    `json:"assistantMessageEvent,omitzero"`
