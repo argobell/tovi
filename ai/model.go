@@ -3,7 +3,7 @@ package ai
 // Model describes a selected model. Zero limits mean unknown.
 type Model struct {
 	ID             string
-	Provider       string
+	Provider       string // Set a stable name for replay. OpenAI defaults to the endpoint host.
 	ContextWindow  int
 	MaxTokens      int
 	SupportsImages bool

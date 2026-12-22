@@ -24,9 +24,11 @@ type TextDelta struct {
 	Delta   string
 }
 
+// ThinkingDelta carries a reasoning fragment and provider metadata for replay.
 type ThinkingDelta struct {
-	Partial *AssistantMessage
-	Delta   string
+	Partial           *AssistantMessage
+	Delta             string
+	ThinkingSignature string
 }
 type ToolCallStart struct {
 	Partial *AssistantMessage
@@ -86,15 +88,15 @@ func (b *assistantMessageBuilder) appendText(delta string) TextDelta {
 	return TextDelta{Partial: m, Delta: delta}
 }
 
-func (b *assistantMessageBuilder) appendThinking(delta string) ThinkingDelta {
+func (b *assistantMessageBuilder) appendThinking(delta, signature string) ThinkingDelta {
 	m := &b.message
-	if _, ok := b.lastBlock().(ThinkingContent); !ok {
+	if prev, ok := b.lastBlock().(ThinkingContent); !ok || prev.ThinkingSignature != signature {
 		b.block.Reset()
 		m.Content = append(m.Content, ThinkingContent{})
 	}
 	b.block.WriteString(delta)
-	m.Content[len(m.Content)-1] = ThinkingContent{Thinking: b.block.String()}
-	return ThinkingDelta{Partial: m, Delta: delta}
+	m.Content[len(m.Content)-1] = ThinkingContent{Thinking: b.block.String(), ThinkingSignature: signature}
+	return ThinkingDelta{Partial: m, Delta: delta, ThinkingSignature: signature}
 }
 
 func (b *assistantMessageBuilder) appendToolCall(index int, call ToolCall) ToolCallEnd {

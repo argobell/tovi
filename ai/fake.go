@@ -37,7 +37,7 @@ func (p *FakeProvider) Stream(ctx context.Context, r Request) iter.Seq2[StreamEv
 			case TextDelta:
 				event = builder.appendText(e.Delta)
 			case ThinkingDelta:
-				event = builder.appendThinking(e.Delta)
+				event = builder.appendThinking(e.Delta, e.ThinkingSignature)
 			case ToolCallStart:
 				event = ToolCallStart{Partial: &builder.message, Index: e.Index, ID: e.ID, Name: e.Name}
 			case ToolCallDelta:

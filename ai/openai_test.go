@@ -54,11 +54,14 @@ data: [DONE]
 		t.Fatalf("got %#v, %v", got, err)
 	}
 	m := got[0].(Start).Partial
-	want := AssistantMessage{Model: "demo", Timestamp: m.Timestamp, StopReason: StopNormal,
-		Content: Blocks[AssistantContent]{ThinkingContent{Thinking: "plan"}, TextContent{Text: "hi!"}},
+	if "http://"+m.Provider+"/v1" != p.config.BaseURL {
+		t.Fatalf("missing endpoint identity: %#v", m)
+	}
+	want := AssistantMessage{Model: "demo", Provider: m.Provider, Timestamp: m.Timestamp, StopReason: StopNormal,
+		Content: Blocks[AssistantContent]{ThinkingContent{Thinking: "plan", ThinkingSignature: "reasoning_content"}, TextContent{Text: "hi!"}},
 		Usage:   &Usage{Input: 10, Output: 2, Total: 12, CacheRead: 3}}
 	if m.Timestamp == 0 || !reflect.DeepEqual(*m, want) || !reflect.DeepEqual(got, []StreamEvent{
-		Start{Partial: m}, ThinkingDelta{Partial: m, Delta: "plan"}, TextDelta{Partial: m, Delta: "hi"},
+		Start{Partial: m}, ThinkingDelta{Partial: m, Delta: "plan", ThinkingSignature: "reasoning_content"}, TextDelta{Partial: m, Delta: "hi"},
 		TextDelta{Partial: m, Delta: "!"}, Done{Message: want},
 	}) {
 		t.Fatalf("unexpected stream: %#v", got)
@@ -224,6 +227,116 @@ func TestChatHistory(t *testing.T) {
 			t.Errorf("unexpected fallback: %s", data)
 		}
 	}
+}
+
+func TestThinkingReplay(t *testing.T) {
+	reply := NewAssistantMessage(
+		ThinkingContent{Thinking: "first ", ThinkingSignature: "reasoning_content"},
+		TextContent{Text: "visible"},
+		&ThinkingContent{Thinking: "second", ThinkingSignature: "reasoning_content"},
+		ThinkingContent{Thinking: "a", ThinkingSignature: "reasoning"},
+		ThinkingContent{Thinking: "b", ThinkingSignature: "thinking"},
+		ThinkingContent{Thinking: "private", ThinkingSignature: "thinking", Redacted: true},
+		ThinkingContent{Thinking: "unsigned"},
+		ThinkingContent{Thinking: "unknown", ThinkingSignature: "role"},
+	)
+	const visible = `{"role":"assistant","content":"visible"}`
+	for _, test := range []struct {
+		provider, model, targetProvider, want string
+	}{
+		{"test", "demo", "test", `{"role":"assistant","content":"visible","reasoning_content":"first second","reasoning":"a","thinking":"b"}`},
+		{"other", "demo", "test", visible},
+		{"test", "other", "test", visible},
+		{"", "demo", "", visible},
+		{"test", "", "test", visible},
+	} {
+		reply.Provider, reply.Model = test.provider, test.model
+		req := Request{Model: Model{Provider: test.targetProvider, ID: "demo"}, Messages: []Message{reply}}
+		data, err := buildChatPayload(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Messages []jsontext.Value `json:"messages"`
+		}
+		if err := json.Unmarshal(data, &body); err != nil {
+			t.Fatal(err)
+		}
+		checkJSON(t, body.Messages[0], test.want)
+	}
+}
+
+func TestThinkingToolRoundTrip(t *testing.T) {
+	history := make(chan []jsontext.Value, 1)
+	p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []jsontext.Value `json:"messages"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(body.Messages) == 1 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"reasoning_content":"check\n","reasoning":"ignored","thinking":"ignored"}}]}
+
+data: {"choices":[{"delta":{"reasoning_content":"","reasoning":"b","thinking":"ignored"}}]}
+
+data: {"choices":[{"delta":{"reasoning":" c"}}]}
+
+data: {"choices":[{"delta":{"thinking":"d","content":"answer","tool_calls":[{"index":0,"id":"c1","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`)
+			return
+		}
+		history <- body.Messages
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"found"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+	})
+	req := prompt()
+	req.Tools = []Tool{{Name: "lookup", Description: "Look up a value", Parameters: jsontext.Value(`{"type":"object"}`)}}
+	first, err := collect(t.Context(), p, req)
+	if err != nil || len(first) != 10 {
+		t.Fatalf("first reply: %v, %v", first, err)
+	}
+	reply := first[len(first)-1].(Done).Message
+	call := ToolCall{ID: "c1", Name: "lookup", Arguments: jsontext.Value("{}")}
+	want := Blocks[AssistantContent]{
+		ThinkingContent{Thinking: "check\n", ThinkingSignature: "reasoning_content"},
+		ThinkingContent{Thinking: "b c", ThinkingSignature: "reasoning"},
+		ThinkingContent{Thinking: "d", ThinkingSignature: "thinking"},
+		TextContent{Text: "answer"}, call,
+	}
+	if !reflect.DeepEqual(reply.Content, want) {
+		t.Fatalf("content = %#v", reply.Content)
+	}
+	data, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := DecodeMessage(data)
+	if err != nil || !reflect.DeepEqual(saved, reply) {
+		t.Fatalf("restored reply: %#v, %v", saved, err)
+	}
+	req.Messages = append(req.Messages, saved, NewToolResultMessage(call.ID, call.Name, TextContent{Text: "found"}))
+	second, err := collect(t.Context(), p, req)
+	if err != nil || len(second) != 3 || second[2].(Done).Message.Text() != "found" {
+		t.Fatalf("second reply: %v, %v", second, err)
+	}
+	messages := <-history
+	if len(messages) != 3 {
+		t.Fatalf("unexpected history: %s", messages)
+	}
+	checkJSON(t, messages[1], `{
+        "role":"assistant", "content":"answer",
+        "reasoning_content":"check\n", "reasoning":"b c", "thinking":"d",
+        "tool_calls":[{"type":"function","id":"c1","function":{"name":"lookup","arguments":"{}"}}]
+    }`)
+	checkJSON(t, messages[2], `{"role":"tool","tool_call_id":"c1","content":"found"}`)
 }
 
 func TestLateToolMetadata(t *testing.T) {

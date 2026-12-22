@@ -95,7 +95,8 @@ func TestOpenAIConfig(t *testing.T) {
 func TestLiveResponse(t *testing.T) {
 	p := &FakeProvider{Responses: []FakeResponse{{Events: []StreamEvent{
 		Start{}, TextDelta{Delta: "a"}, TextDelta{Delta: "b"},
-		ThinkingDelta{Delta: "c"}, ThinkingDelta{Delta: "d"}, TextDelta{Delta: "e"},
+		ThinkingDelta{Delta: "c", ThinkingSignature: "reasoning"},
+		ThinkingDelta{Delta: "d", ThinkingSignature: "reasoning"}, TextDelta{Delta: "e"},
 		Done{Message: AssistantMessage{StopReason: StopLength}},
 	}}}}
 	req := Request{Model: Model{ID: "test", Provider: "fake"}}
@@ -113,11 +114,15 @@ func TestLiveResponse(t *testing.T) {
 				t.Fatal("text lost live message")
 			}
 		case ThinkingDelta:
-			if e.Partial != live {
-				t.Fatal("thinking lost live message")
+			if e.Partial != live || live.Content[1].(ThinkingContent).ThinkingSignature != e.ThinkingSignature {
+				t.Fatal("thinking update lost its signature or live message")
 			}
 		case Done:
-			want := Blocks[AssistantContent]{TextContent{Text: "ab"}, ThinkingContent{Thinking: "cd"}, TextContent{Text: "e"}}
+			want := Blocks[AssistantContent]{
+				TextContent{Text: "ab"},
+				ThinkingContent{Thinking: "cd", ThinkingSignature: "reasoning"},
+				TextContent{Text: "e"},
+			}
 			if !reflect.DeepEqual(e.Message, *live) || !reflect.DeepEqual(e.Message.Content, want) ||
 				e.Message.Provider != "fake" || e.Message.Model != "test" || e.Message.StopReason != StopLength {
 				t.Fatalf("final message: %#v", e.Message)

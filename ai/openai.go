@@ -12,6 +12,7 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -33,6 +34,11 @@ func NewOpenAI(config OpenAIConfig, client *http.Client) *OpenAI {
 }
 
 func (p *OpenAI) Stream(ctx context.Context, r Request) iter.Seq2[StreamEvent, error] {
+	if r.Model.Provider == "" {
+		if endpoint, err := url.Parse(p.config.BaseURL); err == nil {
+			r.Model.Provider = endpoint.Host
+		}
+	}
 	return streamResponse(ctx, r.Model, func(builder *assistantMessageBuilder, emit func(StreamEvent) bool) error {
 		if p.config.APIKey == "" {
 			return errors.New("missing OpenAI API key")
@@ -64,10 +70,50 @@ func (p *OpenAI) Stream(ctx context.Context, r Request) iter.Seq2[StreamEvent, e
 }
 
 type chatMessage struct {
+	chatReasoningFields
 	Role       string         `json:"role"`
 	Content    any            `json:"content"`
 	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+type chatReasoningFields struct {
+	ReasoningContent string `json:"reasoning_content,omitempty"`
+	Reasoning        string `json:"reasoning,omitempty"`
+	Thinking         string `json:"thinking,omitempty"`
+}
+
+// Some endpoints send the same fragment under multiple field names.
+func (t chatReasoningFields) thinkingDelta() (delta, signature string) {
+	switch {
+	case t.ReasoningContent != "":
+		return t.ReasoningContent, "reasoning_content"
+	case t.Reasoning != "":
+		return t.Reasoning, "reasoning"
+	case t.Thinking != "":
+		return t.Thinking, "thinking"
+	}
+	return "", ""
+}
+
+func (t *chatReasoningFields) replayThinking(m AssistantMessage, model Model) {
+	if m.Provider == "" || m.Provider != model.Provider || m.Model != model.ID {
+		return
+	}
+	for _, block := range m.Content {
+		b, ok := valueAs[ThinkingContent](block)
+		if !ok || b.Redacted {
+			continue
+		}
+		switch b.ThinkingSignature {
+		case "reasoning_content":
+			t.ReasoningContent += b.Thinking
+		case "reasoning":
+			t.Reasoning += b.Thinking
+		case "thinking":
+			t.Thinking += b.Thinking
+		}
+	}
 }
 
 type chatToolCall struct {
@@ -117,6 +163,7 @@ func buildChatPayload(r Request) ([]byte, error) {
 			}
 			out.Role = "assistant"
 			out.Content = m.Text()
+			out.replayThinking(m, r.Model)
 			for _, c := range m.ToolCalls() {
 				if err := c.Validate(); err != nil {
 					return nil, err
@@ -187,8 +234,7 @@ type chatCompletionChunk struct {
 		Index        int    `json:"index"`
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {
-			Thinking  string              `json:"reasoning_content"`
-			Reasoning string              `json:"reasoning"`
+			chatReasoningFields
 			Content   string              `json:"content"`
 			ToolCalls []chatToolCallDelta `json:"tool_calls"`
 		} `json:"delta"`
@@ -238,7 +284,7 @@ func readChatStream(body io.Reader, b *assistantMessageBuilder, emit func(Stream
 			return errors.New("unexpected chat choice")
 		}
 		delta := choice.Delta
-		if thought := cmp.Or(delta.Thinking, delta.Reasoning); thought != "" && !emit(b.appendThinking(thought)) {
+		if thought, signature := delta.thinkingDelta(); thought != "" && !emit(b.appendThinking(thought, signature)) {
 			return nil
 		}
 		if delta.Content != "" && !emit(b.appendText(delta.Content)) {
