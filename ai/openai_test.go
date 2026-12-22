@@ -239,6 +239,7 @@ func TestStreamBoundaries(t *testing.T) {
 		{"normal stop", `{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"stop"}]}`, StopNormal},
 		{"bad finish", `{"choices":[{"finish_reason":"bad"}]}`, ""},
 		{"no calls", `{"choices":[{"finish_reason":"tool_calls"}]}`, ""},
+		{"renamed call", `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read"}},{"index":0,"function":{"name":"write","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, ""},
 		{"negative index", `{"choices":[{"delta":{"tool_calls":[{"index":-1}]}}]}`, ""},
 		{"duplicate calls", `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"x","arguments":"{}"}},{"index":1,"id":"a","function":{"name":"x","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, ""},
 	} {

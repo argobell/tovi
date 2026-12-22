@@ -264,6 +264,9 @@ func readChat(body io.Reader, emit func(StreamEvent) bool) error {
 				return errors.New("tool call ID changed")
 			}
 			started := call.ID != "" && call.Name != ""
+			if started && part.Function.Name != "" && call.Name != part.Function.Name {
+				return errors.New("tool call name changed")
+			}
 			call.ID = cmp.Or(part.ID, call.ID)
 			call.Name = cmp.Or(part.Function.Name, call.Name)
 			args := part.Function.Arguments
