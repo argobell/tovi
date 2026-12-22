@@ -83,26 +83,36 @@ Call `result.Message(call)` to add that result to the conversation.
 ```
 
 A missing file can be returned with `IsError` set so the model can respond.
-Use a Go error for cancellation or an execution fault. Model responses
-record their own stop reason, one of `stop`, `length`, `toolUse`, `error`
-or `aborted`. An `errorMessage` can explain a failed response.
+Use a Go error for cancellation or an execution fault. A streaming assistant
+message starts with `stopReason` set to `pending`. A completed response
+reports `stop`, `length` or `toolUse`. On failure the message keeps the
+content received so far and records `error` or `aborted` with an `errorMessage`.
 
 ## Agent events
 
 Events let a subscriber follow the run. For the file read, a terminal could
-show the latest message snapshot, display read progress, then render the answer.
+print each text fragment, display read progress, then render the answer.
 
 | Event | Payload |
 | --- | --- |
 | `agent_start`, `turn_start` | None |
-| `message_start`, `message_update`, `message_end` | Message snapshot |
+| `message_start`, `message_end` | Message |
+| `message_update` | Live assistant message and the provider update |
 | `tool_execution_start` | Call ID, name and arguments |
 | `tool_execution_update` | Same fields plus a partial result |
 | `tool_execution_end` | Call ID, name, result and error flag |
 | `turn_end` | Message and tool results from this turn |
 | `agent_end` | Messages from the run |
 
-Replace the displayed snapshot on each update to avoid duplicating text.
+For incremental output, switch on `MessageUpdateEvent.Event` and append
+each `ai.TextDelta.Delta`. To redraw the whole reply, use `Message.Text()`.
+The update's `Partial` points to the same read-only message. Copy any data
+you want to keep before the next update.
+
+JSON stores the message once and puts the update in `assistantMessageEvent`.
+Decoding restores the shared pointer. Older assistant updates without that
+field decode with a nil `Event`.
+
 Use `agent.NewToolExecutionEndEvent(call, result)` to construct the final
 tool event. The encoder reads `Result.IsError` and writes `isError` once at
 the top level of the event.
