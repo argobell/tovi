@@ -49,7 +49,7 @@ func TestFakeCancel(t *testing.T) {
 			got = err
 			break
 		}
-		if _, ok := e.(Start); !ok {
+		if start, ok := e.(Start); !ok || start.Partial.StopReason != StopPending {
 			t.Fatalf("event after cancellation: %v", e)
 		}
 		cancel()
@@ -127,5 +127,67 @@ func TestLiveResponse(t *testing.T) {
 	}
 	if !reflect.DeepEqual(seen, []string{"/", "a/", "ab/", "ab/c", "ab/cd", "abe/cd", "abe/cd"}) {
 		t.Fatalf("updates: %v", seen)
+	}
+}
+
+func TestInterruptedResponse(t *testing.T) {
+	fault := errors.New("offline")
+	for _, test := range []struct {
+		err  error
+		stop StopReason
+	}{
+		{fault, StopError}, {context.Canceled, StopAborted}, {context.DeadlineExceeded, StopAborted},
+	} {
+		p := &FakeProvider{Responses: []FakeResponse{{Events: []StreamEvent{Start{}, TextDelta{Delta: "part"}}, Err: test.err}}}
+		var live *AssistantMessage
+		var got error
+		for e, err := range p.Stream(t.Context(), prompt()) {
+			if err != nil {
+				got = err
+				break
+			}
+			if start, ok := e.(Start); ok {
+				live = start.Partial
+			}
+			if live.StopReason != StopPending {
+				t.Fatalf("live response: %+v", live)
+			}
+		}
+		if !errors.Is(got, test.err) || live.StopReason != test.stop || live.Text() != "part" || live.ErrorMessage != test.err.Error() {
+			t.Fatalf("interrupted: %+v, %v", live, got)
+		}
+	}
+}
+
+func TestFakeFinalMessage(t *testing.T) {
+	m := NewAssistantMessage(TextContent{Text: "complete"})
+	m.Provider, m.Model, m.Timestamp = "test", "demo", 42
+	p := &FakeProvider{Responses: []FakeResponse{{Events: []StreamEvent{Start{}, Done{Message: m}}}}}
+	events, err := collect(t.Context(), p, prompt())
+	if err != nil || len(events) != 2 || !reflect.DeepEqual(*events[0].(Start).Partial, m) || !reflect.DeepEqual(events[1].(Done).Message, m) {
+		t.Fatalf("lost scripted message: %#v, %v", events, err)
+	}
+}
+
+func TestFakeScriptBoundaries(t *testing.T) {
+	p := &FakeProvider{Responses: []FakeResponse{
+		{Events: []StreamEvent{Start{}, TextDelta{Delta: "ok"}, Done{}, TextDelta{Delta: "extra"}}},
+		{Events: []StreamEvent{Start{}}},
+		{Events: []StreamEvent{Start{}, Done{Message: AssistantMessage{StopReason: StopError}}}},
+	}}
+	req := prompt()
+	events, err := collect(t.Context(), p, req)
+	if err != nil || len(events) != 3 || events[2].(Done).Message.Text() != "ok" {
+		t.Fatalf("got %v, %v", events, err)
+	}
+	req.Messages[0] = NewUserMessage(TextContent{Text: "other"})
+	if p.Calls[0].Messages[0].Text() != "hello" {
+		t.Fatal("request history changed")
+	}
+	for range 2 {
+		events, err = collect(t.Context(), p, req)
+		if err == nil || len(events) != 1 || events[0].(Start).Partial.StopReason != StopError {
+			t.Fatalf("got %v, %v", events, err)
+		}
 	}
 }

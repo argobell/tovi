@@ -19,12 +19,17 @@ const (
 type StopReason string
 
 const (
+	StopPending StopReason = "pending"
 	StopNormal  StopReason = "stop"
 	StopLength  StopReason = "length"
 	StopToolUse StopReason = "toolUse"
 	StopError   StopReason = "error"
 	StopAborted StopReason = "aborted"
 )
+
+func (r StopReason) complete() bool {
+	return r == StopNormal || r == StopLength || r == StopToolUse
+}
 
 // Message is one entry in a transcript. Timestamps are Unix milliseconds.
 type Message interface {
@@ -119,7 +124,7 @@ func (m AssistantMessage) ToolCalls() []ToolCall {
 
 func (m AssistantMessage) validate() error {
 	switch m.StopReason {
-	case StopNormal, StopLength, StopToolUse, StopError, StopAborted:
+	case StopPending, StopNormal, StopLength, StopToolUse, StopError, StopAborted:
 	default:
 		return fmt.Errorf("unknown stop reason %q", m.StopReason)
 	}

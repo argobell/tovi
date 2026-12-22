@@ -33,71 +33,54 @@ func NewOpenAI(config OpenAIConfig, client *http.Client) *OpenAI {
 }
 
 func (p *OpenAI) Stream(ctx context.Context, r Request) iter.Seq2[StreamEvent, error] {
-	return func(yield func(StreamEvent, error) bool) {
-		response := newResponse(r.Model)
-		// The consumer may cancel or break between two deltas in one frame.
-		emit := func(e StreamEvent) bool {
-			if err := ctx.Err(); err != nil {
-				yield(nil, err)
-				return false
-			}
-			return yield(response.update(e), nil)
+	return streamResponse(ctx, r.Model, func(builder *assistantMessageBuilder, emit func(StreamEvent) bool) error {
+		if p.config.APIKey == "" {
+			return errors.New("missing OpenAI API key")
 		}
-		if err := p.stream(ctx, r, emit); err != nil {
-			yield(nil, cmp.Or(ctx.Err(), err))
+		body, err := buildChatPayload(r)
+		if err != nil {
+			return err
 		}
-	}
-}
-
-func (p *OpenAI) stream(ctx context.Context, r Request, emit func(StreamEvent) bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if p.config.APIKey == "" {
-		return errors.New("missing OpenAI API key")
-	}
-	body, err := chatPayload(r)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.config.BaseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return errors.New("invalid OpenAI endpoint")
-	}
-	req.Header.Set("Authorization", "Bearer "+p.config.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("chat request: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("chat request: HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
-	}
-	if !emit(Start{}) {
-		return nil
-	}
-	return readChat(resp.Body, emit)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.config.BaseURL+"/chat/completions", bytes.NewReader(body))
+		if err != nil {
+			return errors.New("invalid OpenAI endpoint")
+		}
+		req.Header.Set("Authorization", "Bearer "+p.config.APIKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return fmt.Errorf("chat request: %w", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			return fmt.Errorf("chat request: HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		}
+		if !emit(Start{Partial: &builder.message}) {
+			return nil
+		}
+		return readChatStream(resp.Body, builder, emit)
+	})
 }
 
 type chatMessage struct {
-	Role       string     `json:"role"`
-	Content    any        `json:"content"`
-	ToolCalls  []chatCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Role       string         `json:"role"`
+	Content    any            `json:"content"`
+	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
-type chatCall struct {
-	ID       string   `json:"id"`
-	Type     string   `json:"type"`
-	Function function `json:"function"`
+
+type chatToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function chatFunctionCall `json:"function"`
 }
-type function struct {
+type chatFunctionCall struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
 
-func chatPayload(r Request) ([]byte, error) {
+func buildChatPayload(r Request) ([]byte, error) {
 	if r.Model.ID == "" {
 		return nil, errors.New("missing model ID")
 	}
@@ -119,7 +102,7 @@ func chatPayload(r Request) ([]byte, error) {
 		if m, ok := valueAs[UserMessage](msg); ok {
 			flush()
 			out.Role = "user"
-			parts, err := chatParts(m.Content, r.Model.SupportsImages)
+			parts, err := convertUserContent(m.Content, r.Model.SupportsImages)
 			if err != nil {
 				return nil, err
 			}
@@ -129,13 +112,16 @@ func chatPayload(r Request) ([]byte, error) {
 			if err := m.validate(); err != nil {
 				return nil, err
 			}
+			if !m.StopReason.complete() {
+				return nil, errors.New("cannot send an incomplete assistant message")
+			}
 			out.Role = "assistant"
 			out.Content = m.Text()
 			for _, c := range m.ToolCalls() {
 				if err := c.Validate(); err != nil {
 					return nil, err
 				}
-				out.ToolCalls = append(out.ToolCalls, chatCall{ID: c.ID, Type: "function", Function: function{c.Name, string(c.Arguments)}})
+				out.ToolCalls = append(out.ToolCalls, chatToolCall{ID: c.ID, Type: "function", Function: chatFunctionCall{c.Name, string(c.Arguments)}})
 			}
 		} else if m, ok := valueAs[ToolResultMessage](msg); ok {
 			if err := m.validate(); err != nil {
@@ -175,7 +161,7 @@ func imagePart(image ImageContent, vision bool) any {
 	return map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:" + image.MIMEType + ";base64," + image.Data}}
 }
 
-func chatParts(blocks Blocks[UserContent], vision bool) ([]any, error) {
+func convertUserContent(blocks Blocks[UserContent], vision bool) ([]any, error) {
 	parts := make([]any, 0, len(blocks))
 	for _, b := range blocks {
 		if text, ok := valueAs[TextContent](b); ok {
@@ -189,20 +175,22 @@ func chatParts(blocks Blocks[UserContent], vision bool) ([]any, error) {
 	return parts, nil
 }
 
-type chatChunk struct {
+type chatToolCallDelta struct {
+	Index    int              `json:"index"`
+	ID       string           `json:"id"`
+	Function chatFunctionCall `json:"function"`
+}
+
+type chatCompletionChunk struct {
 	Error   *struct{} `json:"error"`
 	Choices []struct {
-		Index  int    `json:"index"`
-		Finish string `json:"finish_reason"`
-		Delta  struct {
-			Content   string `json:"content"`
-			Thinking  string `json:"reasoning_content"`
-			Reasoning string `json:"reasoning"`
-			Calls     []struct {
-				Index    int      `json:"index"`
-				ID       string   `json:"id"`
-				Function function `json:"function"`
-			} `json:"tool_calls"`
+		Index        int    `json:"index"`
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
+			Thinking  string              `json:"reasoning_content"`
+			Reasoning string              `json:"reasoning"`
+			Content   string              `json:"content"`
+			ToolCalls []chatToolCallDelta `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *struct {
@@ -215,23 +203,24 @@ type chatChunk struct {
 	} `json:"usage"`
 }
 
-// readChat consumes SSE frames until the terminal marker. The usage-only
+// readChatStream consumes SSE frames until the terminal marker. The usage-only
 // frame can arrive after finish_reason, so delay Done until then.
-func readChat(body io.Reader, emit func(StreamEvent) bool) error {
-	var final AssistantMessage
-	calls := make(map[int]ToolCall)
-	for data, err := range frames(body) {
+func readChatStream(body io.Reader, b *assistantMessageBuilder, emit func(StreamEvent) bool) error {
+	var reason StopReason
+	var usage *Usage
+	calls := make(chatToolCalls)
+	for data, err := range sseFrames(body) {
 		if err != nil {
 			return err
 		}
 		if data == "[DONE]" {
-			if final.StopReason == "" {
+			if reason == "" {
 				return io.ErrUnexpectedEOF
 			}
-			emit(Done{Message: final})
+			emit(b.finish(reason, usage))
 			return nil
 		}
-		var chunk chatChunk
+		var chunk chatCompletionChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return errors.New("invalid chat stream JSON")
 		}
@@ -239,85 +228,60 @@ func readChat(body io.Reader, emit func(StreamEvent) bool) error {
 			return errors.New("provider reported a stream error")
 		}
 		if u := chunk.Usage; u != nil {
-			final.Usage = &Usage{Input: u.Input, Output: u.Output, CacheRead: u.Details.Cached, Total: u.Total}
+			usage = &Usage{Input: u.Input, Output: u.Output, CacheRead: u.Details.Cached, Total: u.Total}
 		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
 		choice := chunk.Choices[0]
-		if final.StopReason != "" || choice.Index != 0 || len(chunk.Choices) != 1 {
+		if reason != "" || choice.Index != 0 || len(chunk.Choices) != 1 {
 			return errors.New("unexpected chat choice")
 		}
-		d := choice.Delta
-		if thought := cmp.Or(d.Thinking, d.Reasoning); thought != "" && !emit(ThinkingDelta{Delta: thought}) {
+		delta := choice.Delta
+		if thought := cmp.Or(delta.Thinking, delta.Reasoning); thought != "" && !emit(b.appendThinking(thought)) {
 			return nil
 		}
-		if d.Content != "" && !emit(TextDelta{Delta: d.Content}) {
+		if delta.Content != "" && !emit(b.appendText(delta.Content)) {
 			return nil
 		}
-		for _, part := range d.Calls {
-			i := part.Index
-			if i < 0 {
-				return errors.New("invalid tool call index")
+		for _, part := range delta.ToolCalls {
+			start, args, err := calls.addDelta(part)
+			if err != nil {
+				return err
 			}
-			call := calls[i]
-			if call.ID != "" && part.ID != "" && call.ID != part.ID {
-				return errors.New("tool call ID changed")
-			}
-			started := call.ID != "" && call.Name != ""
-			if started && part.Function.Name != "" && call.Name != part.Function.Name {
-				return errors.New("tool call name changed")
-			}
-			call.ID = cmp.Or(part.ID, call.ID)
-			call.Name = cmp.Or(part.Function.Name, call.Name)
-			args := part.Function.Arguments
-			call.Arguments = append(call.Arguments, args...)
-			calls[i] = call
-			if call.ID == "" || call.Name == "" {
-				continue
-			}
-			if !started {
-				if !emit(ToolCallStart{Index: i, ID: call.ID, Name: call.Name}) {
+			if start {
+				call := calls[part.Index]
+				if !emit(ToolCallStart{Partial: &b.message, Index: part.Index, ID: call.ID, Name: call.Name}) {
 					return nil
 				}
-				// Include arguments received before the ID or name.
-				args = string(call.Arguments)
 			}
-			if args != "" && !emit(ToolCallDelta{Index: i, Delta: args}) {
+			if args != "" && !emit(ToolCallDelta{Partial: &b.message, Index: part.Index, Delta: args}) {
 				return nil
 			}
 		}
-		switch choice.Finish {
+		switch choice.FinishReason {
 		case "":
 			continue
 		case "stop":
-			final.StopReason = StopNormal
+			reason = StopNormal
 			continue
 		case "length":
-			final.StopReason = StopLength
+			reason = StopLength
 			continue
 		case "tool_calls":
 			if len(calls) == 0 {
 				return errors.New("missing tool calls")
 			}
-			final.StopReason = StopToolUse
+			reason = StopToolUse
 		default:
 			return errors.New("unsupported chat finish reason")
 		}
-		seen := make(map[string]bool)
 		indices := slices.Sorted(maps.Keys(calls))
-		for _, i := range indices {
-			call := calls[i]
-			if err := call.Validate(); err != nil {
-				return fmt.Errorf("tool call %d: %w", i, err)
-			}
-			if seen[call.ID] {
-				return errors.New("duplicate tool call ID")
-			}
-			seen[call.ID] = true
+		if err := calls.validate(indices); err != nil {
+			return err
 		}
 		for _, i := range indices {
-			if !emit(ToolCallEnd{Index: i, Call: calls[i]}) {
+			if !emit(b.appendToolCall(i, calls[i])) {
 				return nil
 			}
 		}
@@ -325,8 +289,54 @@ func readChat(body io.Reader, emit func(StreamEvent) bool) error {
 	return io.ErrUnexpectedEOF
 }
 
-// frames joins consecutive data lines and ignores SSE comments and metadata.
-func frames(r io.Reader) iter.Seq2[string, error] {
+// Chat Completions identifies interleaved calls by index, even before IDs arrive.
+type chatToolCalls map[int]ToolCall
+
+func (calls chatToolCalls) addDelta(part chatToolCallDelta) (start bool, arguments string, err error) {
+	i := part.Index
+	if i < 0 {
+		return false, "", errors.New("invalid tool call index")
+	}
+	call := calls[i]
+	if call.ID != "" && part.ID != "" && call.ID != part.ID {
+		return false, "", errors.New("tool call ID changed")
+	}
+	started := call.ID != "" && call.Name != ""
+	if started && part.Function.Name != "" && call.Name != part.Function.Name {
+		return false, "", errors.New("tool call name changed")
+	}
+	call.ID = cmp.Or(part.ID, call.ID)
+	call.Name = cmp.Or(part.Function.Name, call.Name)
+	args := part.Function.Arguments
+	call.Arguments = append(call.Arguments, args...)
+	calls[i] = call
+	if call.ID == "" || call.Name == "" {
+		return false, "", nil
+	}
+	if !started {
+		// Include arguments received before the ID or name.
+		args = string(call.Arguments)
+	}
+	return !started, args, nil
+}
+
+func (calls chatToolCalls) validate(indices []int) error {
+	seen := make(map[string]bool)
+	for _, i := range indices {
+		call := calls[i]
+		if err := call.Validate(); err != nil {
+			return fmt.Errorf("tool call %d: %w", i, err)
+		}
+		if seen[call.ID] {
+			return errors.New("duplicate tool call ID")
+		}
+		seen[call.ID] = true
+	}
+	return nil
+}
+
+// sseFrames joins consecutive data lines and ignores SSE comments and metadata.
+func sseFrames(r io.Reader) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		scanner := bufio.NewScanner(r)
 		scanner.Buffer(nil, 16<<20)

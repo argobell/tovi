@@ -1,9 +1,17 @@
 package ai
 
-import "strings"
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io"
+	"iter"
+	"strings"
+)
 
 // StreamEvent is a provider update. A successful stream starts with Start
-// and ends with Done. Tool call fragments share a response-local index.
+// and ends with Done. Index identifies a tool call within this response.
+// It is independent of the positions in Partial.Content.
 // Partial is a read-only view shared by all updates in a response. It changes
 // as the stream advances. Use Done.Message for the completed transcript entry.
 type StreamEvent interface{ streamEvent() }
@@ -15,6 +23,7 @@ type TextDelta struct {
 	Partial *AssistantMessage
 	Delta   string
 }
+
 type ThinkingDelta struct {
 	Partial *AssistantMessage
 	Delta   string
@@ -47,58 +56,89 @@ func (ToolCallDelta) streamEvent() {}
 func (ToolCallEnd) streamEvent()   {}
 func (Done) streamEvent()          {}
 
-// Both providers build the response from the same ordered updates.
-type response struct {
+// assistantMessageBuilder accumulates one reply as the provider streams updates.
+type assistantMessageBuilder struct {
 	message AssistantMessage
 	block   strings.Builder
 }
 
-func newResponse(model Model) *response {
+func newAssistantMessageBuilder(model Model) *assistantMessageBuilder {
 	m := NewAssistantMessage()
-	m.Model, m.Provider = model.ID, model.Provider
-	return &response{message: m}
+	m.Model, m.Provider, m.StopReason = model.ID, model.Provider, StopPending
+	return &assistantMessageBuilder{message: m}
 }
 
-func (r *response) update(event StreamEvent) StreamEvent {
-	m := &r.message
-	switch e := event.(type) {
-	case Start:
-		return Start{Partial: m}
-	case TextDelta:
-		e.Partial = m
-		appendDelta(r, e.Delta, func(s string) TextContent { return TextContent{Text: s} })
-		return e
-	case ThinkingDelta:
-		e.Partial = m
-		appendDelta(r, e.Delta, func(s string) ThinkingContent { return ThinkingContent{Thinking: s} })
-		return e
-	case ToolCallStart:
-		e.Partial = m
-		return e
-	case ToolCallDelta:
-		e.Partial = m
-		return e
-	case ToolCallEnd:
-		m.Content = append(m.Content, e.Call)
-		e.Partial = m
-		return e
-	case Done:
-		m.StopReason, m.Usage = e.Message.StopReason, e.Message.Usage
-		return Done{Message: *m}
+func (b *assistantMessageBuilder) lastBlock() AssistantContent {
+	if n := len(b.message.Content); n > 0 {
+		return b.message.Content[n-1]
 	}
-	return event
+	return nil
 }
 
-func appendDelta[T AssistantContent](r *response, delta string, makeBlock func(string) T) {
-	blocks := r.message.Content
-	if i := len(blocks) - 1; i >= 0 {
-		if _, ok := blocks[i].(T); ok {
-			r.block.WriteString(delta)
-			blocks[i] = makeBlock(r.block.String())
+func (b *assistantMessageBuilder) appendText(delta string) TextDelta {
+	m := &b.message
+	if _, ok := b.lastBlock().(TextContent); !ok {
+		b.block.Reset()
+		m.Content = append(m.Content, TextContent{})
+	}
+	b.block.WriteString(delta)
+	m.Content[len(m.Content)-1] = TextContent{Text: b.block.String()}
+	return TextDelta{Partial: m, Delta: delta}
+}
+
+func (b *assistantMessageBuilder) appendThinking(delta string) ThinkingDelta {
+	m := &b.message
+	if _, ok := b.lastBlock().(ThinkingContent); !ok {
+		b.block.Reset()
+		m.Content = append(m.Content, ThinkingContent{})
+	}
+	b.block.WriteString(delta)
+	m.Content[len(m.Content)-1] = ThinkingContent{Thinking: b.block.String()}
+	return ThinkingDelta{Partial: m, Delta: delta}
+}
+
+func (b *assistantMessageBuilder) appendToolCall(index int, call ToolCall) ToolCallEnd {
+	b.message.Content = append(b.message.Content, call)
+	return ToolCallEnd{Partial: &b.message, Index: index, Call: call}
+}
+
+func (b *assistantMessageBuilder) finish(reason StopReason, usage *Usage) Done {
+	b.message.StopReason, b.message.Usage = reason, usage
+	return Done{Message: b.message}
+}
+
+// Both providers stop immediately if the consumer breaks or cancels between deltas.
+func streamResponse(ctx context.Context, model Model, run func(*assistantMessageBuilder, func(StreamEvent) bool) error) iter.Seq2[StreamEvent, error] {
+	return func(yield func(StreamEvent, error) bool) {
+		if err := ctx.Err(); err != nil {
+			yield(nil, err)
 			return
 		}
+		b := newAssistantMessageBuilder(model)
+		stopped := false
+		err := run(b, func(event StreamEvent) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			_, done := event.(Done)
+			stopped = !yield(event, nil) || done
+			return !stopped && ctx.Err() == nil
+		})
+		if stopped {
+			if b.message.StopReason == StopPending {
+				// A consumer that broke early cannot receive another event.
+				b.message.StopReason = StopAborted
+				b.message.ErrorMessage = cmp.Or(ctx.Err(), context.Canceled).Error()
+			}
+			return
+		}
+		// A producer that returned without Done left a truncated response.
+		err = cmp.Or(ctx.Err(), err, io.ErrUnexpectedEOF)
+		b.message.StopReason = StopError
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			b.message.StopReason = StopAborted
+		}
+		b.message.ErrorMessage = err.Error()
+		yield(nil, err)
 	}
-	r.block.Reset()
-	r.block.WriteString(delta)
-	r.message.Content = append(blocks, makeBlock(r.block.String()))
 }
