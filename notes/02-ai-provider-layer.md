@@ -31,7 +31,7 @@ func main() {
         {Events: []ai.StreamEvent{
             ai.Start{},
             ai.TextDelta{Delta: "Hello!"},
-            ai.Done{Reason: ai.StopNormal},
+            ai.Done{Message: ai.AssistantMessage{StopReason: ai.StopNormal}},
         }},
     }}
     req := ai.Request{
@@ -44,16 +44,27 @@ func main() {
         if err != nil {
             panic(err)
         }
-        if text, ok := event.(ai.TextDelta); ok {
-            fmt.Println(text.Delta)
+        switch e := event.(type) {
+        case ai.TextDelta:
+            fmt.Print(e.Delta)
+        case ai.Done:
+            req.Messages = append(req.Messages, e.Message)
+            fmt.Println()
         }
     }
 }
 ```
 
+The example prints each new fragment as it arrives and saves the completed
+reply once. The next request can use that history directly.
+
+The fake builds the reply from the request model and scripted updates.
+Supply events as values. Only the stop reason and optional usage come
+from the scripted `Done.Message`.
+
 Each iteration over a fake stream consumes one scripted response and records
 the request in `Calls`. Set `FakeResponse.Err` to simulate a failure after
-the scripted events. Use one fake per sequential test.
+the scripted updates. Omit `Done` on failure. Use one fake per sequential test.
 
 ## Connect a model
 
@@ -102,10 +113,21 @@ request and stops reading when the consumer exits.
 | `ToolCallStart` | Begin a call at the given index. |
 | `ToolCallDelta` | Append a fragment of its JSON arguments. |
 | `ToolCallEnd` | The complete call has valid JSON object arguments. |
-| `Done` | Read the stop reason and optional token usage. |
+| `Done` | Save `Message`, including its stop reason and optional usage. |
+
+From `Start` through the last update, `Partial` points to the same live
+assistant message. Read it during the iteration to redraw the reply so far.
+Treat it as read-only. If another goroutine needs an earlier version, copy
+the data it needs before advancing the stream. Only `Done.Message` confirms
+that the response finished successfully.
+
+Consecutive text fragments form one block. Switching between text and
+thinking starts a new block. Tool argument fragments stay out of the
+message until `ToolCallEnd` supplies the validated call.
 
 Fragments for different calls may interleave. The adapter groups them by
-index and buffers arguments until the call ID and name arrive. Only a
+index and buffers arguments until the call ID and name arrive. Once
+`ToolCallStart` announces them, both must stay the same. Only a
 `tool_calls` finish produces completed calls, after the whole batch validates.
 A `length` finish preserves the limit signal even with incomplete arguments.
 
@@ -127,5 +149,5 @@ The HTTP tests run against temporary loopback servers. They need no API key.
 ## What's next
 
 [Phase 3](https://github.com/argobell/tovi/issues/1) introduces the agent
-loop. It will consume provider streams, assemble assistant messages,
-execute tools and emit agent events.
+loop. It will forward streaming updates, use `Done.Message` to decide
+which tools to execute and send the results back to the model.
