@@ -52,15 +52,15 @@ func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit 
 		reply, err := streamAssistantResponse(ctx, config.Provider, req, emit)
 		req.Messages = append(req.Messages, reply)
 		var results []ai.ToolResultMessage
-		if err == nil && reply.StopReason != ai.StopLength {
-			results, err = executeToolCalls(ctx, reply.ToolCalls(), tools, emit)
+		if err == nil {
+			results, err = executeToolCalls(ctx, reply, tools, emit)
 			for _, result := range results {
 				req.Messages = append(req.Messages, result)
 			}
 		}
 		emit(TurnEndEvent{Message: reply, ToolResults: results})
 		err = cmp.Or(ctx.Err(), err)
-		if err != nil || len(results) == 0 {
+		if err != nil || reply.StopReason == ai.StopLength || len(results) == 0 {
 			messages := req.Messages[len(config.Messages):]
 			emit(AgentEndEvent{Messages: messages})
 			return messages, err
@@ -112,38 +112,48 @@ func streamAssistantResponse(ctx context.Context, provider ai.Provider, req ai.R
 	return reply, err
 }
 
-func executeToolCalls(ctx context.Context, calls []ai.ToolCall, tools map[string]Tool, emit func(Event)) ([]ai.ToolResultMessage, error) {
+func executeToolCalls(ctx context.Context, reply ai.AssistantMessage, tools map[string]Tool, emit func(Event)) ([]ai.ToolResultMessage, error) {
 	var results []ai.ToolResultMessage
-	for _, call := range calls {
-		if err := ctx.Err(); err != nil {
-			return results, err
-		}
-		emit(ToolExecutionStartEvent{ToolCallID: call.ID, ToolName: call.Name, Args: call.Arguments})
+	var err error
+	for _, call := range reply.ToolCalls() {
+		err = cmp.Or(err, ctx.Err())
 		var result ToolResult
-		err := ctx.Err()
-		if tool := tools[call.Name]; tool == nil {
-			result = toolFailure("Unknown tool: " + call.Name)
-		} else if err == nil {
-			result, err = tool.Execute(ctx, call, func(update ToolResult) {
-				emit(ToolExecutionUpdateEvent{
-					ToolCallID: call.ID, ToolName: call.Name,
-					Args: call.Arguments, PartialResult: update,
-				})
-			})
+		switch {
+		case reply.StopReason == ai.StopLength:
+			result = toolFailure("Tool call skipped: response truncated")
+		case err != nil:
+			result = toolFailure("Tool call skipped: " + err.Error())
+		default:
+			emit(ToolExecutionStartEvent{ToolCallID: call.ID, ToolName: call.Name, Args: call.Arguments})
+			result, err = executeToolCall(ctx, call, tools[call.Name], emit)
+			if err != nil {
+				result = toolFailure(err.Error())
+			}
+			emit(NewToolExecutionEndEvent(call, result))
 		}
-		if err != nil {
-			emit(NewToolExecutionEndEvent(call, toolFailure(err.Error())))
-			return results, err
-		}
-		emit(NewToolExecutionEndEvent(call, result))
 		message := result.Message(call)
 		results = append(results, message)
 		emit(MessageStartEvent{Message: message})
 		emit(MessageEndEvent{Message: message})
 	}
-	return results, nil
+	return results, err
+}
+
+func executeToolCall(ctx context.Context, call ai.ToolCall, tool Tool, emit func(Event)) (ToolResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ToolResult{}, err
+	}
+	if tool == nil {
+		return toolFailure("Unknown tool: " + call.Name), nil
+	}
+	return tool.Execute(ctx, call, func(update ToolResult) {
+		emit(ToolExecutionUpdateEvent{
+			ToolCallID: call.ID, ToolName: call.Name,
+			Args: call.Arguments, PartialResult: update,
+		})
+	})
 }
 
 func toolFailure(text string) ToolResult {
-	return ToolResult{IsError: true, Content: []ai.ToolResultContent{ai.TextContent{Text: text}}}
+	return ToolResult{IsError: true, Content: []ai.ToolResultContent{ai.Text(text)}}
 }
