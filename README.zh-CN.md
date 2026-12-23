@@ -10,25 +10,20 @@
 
 <p align="center">
   <a href="https://github.com/argobell/tovi/issues/1">路线图</a>
+  · <a href="notes/">开发笔记</a>
   · <a href="README.md">English</a>
 </p>
 
-## 开发状态
+## 快速开始
 
-[核心类型与事件](notes/01-core-types-and-events.md)已支持表示图文消息、工具调用、工具结果和 Agent 事件。[模型提供商层](notes/02-ai-provider-layer.md)已支持 OpenAI 兼容的 Chat Completions 流式响应，开发笔记提供了离线示例。CLI 目前支持查看帮助和版本信息。
-
-## 从源码构建
-
-在仓库根目录使用 Go 1.27.5 或更高版本构建并运行 Tovi。
+需要 Go 1.27.5 或更高版本。CLI 目前支持 `--help` 和 `--version`。
 
 ```sh
-go build -o bin/ .
-./bin/tovi --help
-./bin/tovi --version
+go run . --help
 ```
 
-Windows 用户请运行 `bin\tovi.exe`。命令行设计和测试方法见[项目基础开发笔记](notes/00-project-foundation.md)。
+运行 `make help` 查看构建和测试命令。
 
 ## 致谢
 
-Tovi 将用 Go 重新实现 [Tau](https://github.com/huggingface/tau)，沿用 [Pi](https://github.com/badlogic/pi-mono) 将智能体核心与终端界面分开的设计。
+Tovi 是 [Tau](https://github.com/huggingface/tau) 的 Go 实现，架构设计参考了 [Pi](https://github.com/badlogic/pi-mono)。

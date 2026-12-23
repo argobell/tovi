@@ -41,12 +41,7 @@ Keep the core agent package independent of the CLI, terminal rendering, session 
 
 ## Build and Test
 
-```sh
-make build
-make test
-make check
-make clean
-```
+Run `make help` to list the available build and test commands.
 
 ## Documentation Expectations
 
