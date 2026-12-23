@@ -92,21 +92,29 @@ func TestResponseMetadata(t *testing.T) {
 	}
 }
 
-func TestOpenAIConfig(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "")
-	if _, err := OpenAIConfigFromEnv(); err == nil {
-		t.Fatal("missing key accepted")
-	}
-	t.Setenv("OPENAI_API_KEY", "test")
-	t.Setenv("OPENAI_BASE_URL", "")
-	cfg, err := OpenAIConfigFromEnv()
-	if err != nil || cfg.BaseURL != "https://api.openai.com/v1" || cfg.APIKey != "test" {
-		t.Fatalf("default config: %v", err)
-	}
-	t.Setenv("OPENAI_BASE_URL", "http://localhost:1234/v1/")
-	cfg, err = OpenAIConfigFromEnv()
-	if err != nil || cfg.BaseURL != "http://localhost:1234/v1" {
-		t.Fatalf("custom endpoint: %v", err)
+func TestConfigFromEnv(t *testing.T) {
+	for _, tt := range []struct {
+		prefix, endpoint string
+		load             func() (OpenAIConfig, error)
+	}{
+		{"OPENAI", "https://api.openai.com/v1", OpenAIConfigFromEnv},
+		{"DEEPSEEK", "https://api.deepseek.com", DeepSeekConfigFromEnv},
+	} {
+		t.Setenv(tt.prefix+"_API_KEY", "")
+		if _, err := tt.load(); err == nil {
+			t.Errorf("%s accepted a missing key", tt.prefix)
+		}
+		t.Setenv(tt.prefix+"_API_KEY", "test")
+		t.Setenv(tt.prefix+"_BASE_URL", "")
+		cfg, err := tt.load()
+		if err != nil || cfg.BaseURL != tt.endpoint || cfg.APIKey != "test" {
+			t.Errorf("%s default config: %v", tt.prefix, err)
+		}
+		t.Setenv(tt.prefix+"_BASE_URL", "http://localhost:1234/v1/")
+		cfg, err = tt.load()
+		if err != nil || cfg.BaseURL != "http://localhost:1234/v1" {
+			t.Errorf("%s custom endpoint: %v", tt.prefix, err)
+		}
 	}
 }
 

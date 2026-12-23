@@ -16,13 +16,18 @@
 
 ## 快速开始
 
-需要 Go 1.27.5 或更高版本。CLI 目前支持 `--help` 和 `--version`。
+需要 Go 1.27.5 或更高版本。设置 `DEEPSEEK_API_KEY` 后，在仓库根目录运行以下命令。
 
 ```sh
-go run . --help
+export TOVI_PROVIDER=deepseek
+export TOVI_MODEL=deepseek-flash
+go run . -p --tools read "解释这个项目"
+git diff | go run . --no-tools "审查这些修改"
 ```
 
-运行 `make help` 查看构建和测试命令。
+Tovi 只输出最终回答。默认情况下，Agent 可以直接读写文件、执行 Bash 命令，无需确认。
+
+OpenAI 配置和工具选择见 [Print 模式](notes/06-print-mode-cli.md)。运行 `make help` 查看构建和测试命令。
 
 ## 致谢
 

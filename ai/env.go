@@ -1,7 +1,9 @@
 package ai
 
 import (
-	"errors"
+	"cmp"
+	"fmt"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -14,16 +16,26 @@ type OpenAIConfig struct {
 }
 
 func OpenAIConfigFromEnv() (OpenAIConfig, error) {
-	key := strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
-	if key == "" {
-		return OpenAIConfig{}, errors.New("OPENAI_API_KEY is required")
-	}
-	return OpenAIConfig{APIKey: key, BaseURL: baseURL(os.Getenv("OPENAI_BASE_URL"))}, nil
+	return configFromEnv("OPENAI", defaultBaseURL)
 }
 
-func baseURL(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return defaultBaseURL
+func DeepSeekConfigFromEnv() (OpenAIConfig, error) {
+	return configFromEnv("DEEPSEEK", "https://api.deepseek.com")
+}
+
+func configFromEnv(prefix, endpoint string) (OpenAIConfig, error) {
+	key := strings.TrimSpace(os.Getenv(prefix + "_API_KEY"))
+	if key == "" {
+		return OpenAIConfig{}, fmt.Errorf("%s_API_KEY is required", prefix)
 	}
-	return strings.TrimRight(strings.TrimSpace(value), "/")
+	base := baseURL(os.Getenv(prefix+"_BASE_URL"), endpoint)
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return OpenAIConfig{}, fmt.Errorf("invalid %s_BASE_URL", prefix)
+	}
+	return OpenAIConfig{APIKey: key, BaseURL: base}, nil
+}
+
+func baseURL(value, fallback string) string {
+	return strings.TrimRight(cmp.Or(strings.TrimSpace(value), fallback), "/")
 }
