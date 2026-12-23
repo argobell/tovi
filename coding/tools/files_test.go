@@ -2,8 +2,10 @@ package tools
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,5 +94,129 @@ func TestWrite(t *testing.T) {
 		if !run(t, Write(dir), args).IsError {
 			t.Errorf("accepted %s", args)
 		}
+	}
+}
+
+func TestEditOriginal(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "f", "\ufeffone\r\ntwo\r\nthree\r\nfour\r\n")
+	got := run(t, Edit(dir), `{"path":"f","edits":[
+		{"oldText":"four","newText":"two"},
+		{"oldText":"two\nthree","newText":"four\nfive"}
+	]}`)
+	if got.IsError || contents(t, dir, "f") != "\ufeffone\r\nfour\r\nfive\r\ntwo\r\n" {
+		t.Fatalf("edit: %s, file: %q", got.Text(), contents(t, dir, "f"))
+	}
+	var details struct {
+		Edits int `json:"edits"`
+		First int `json:"firstChangedLine"`
+	}
+	if err := json.Unmarshal(got.Details, &details); err != nil || details.Edits != 2 || details.First != 2 {
+		t.Fatalf("details: %s, %v", got.Details, err)
+	}
+	if got := run(t, Edit(dir), `{"path":"f","edits":[{"oldText":"five\n","newText":""}]}`); got.IsError || contents(t, dir, "f") != "\ufeffone\r\nfour\r\ntwo\r\n" {
+		t.Fatalf("delete: %s", got.Text())
+	}
+}
+
+func TestEditPreservesUntouchedLines(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "f", "one\r\ntwo\r\nthree\n")
+	r := run(t, Edit(dir), `{"path":"f","edits":[{"oldText":"one\ntwo","newText":"one\nnew"}]}`)
+	if r.IsError || contents(t, dir, "f") != "one\r\nnew\r\nthree\n" || !strings.Contains(string(r.Details), `"firstChangedLine":2`) {
+		t.Fatalf("file: %q, details: %s", contents(t, dir, "f"), r.Details)
+	}
+}
+
+func TestEditLastLine(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "f", "one\ntwo\r\nthree")
+	r := run(t, Edit(dir), `{"path":"f","edits":[{"oldText":"three","newText":"three\nfour"}]}`)
+	if r.IsError || contents(t, dir, "f") != "one\ntwo\r\nthree\r\nfour" {
+		t.Fatalf("edit: %s, file: %q", r.Text(), contents(t, dir, "f"))
+	}
+}
+
+func TestInvalidEditLeavesFileAlone(t *testing.T) {
+	dir := t.TempDir()
+	const original = "abc abcdef aaa"
+	put(t, dir, "f", original)
+	for _, edits := range []string{
+		`[]`,
+		`[{"oldText":"","newText":"x"}]`,
+		`[{"oldText":"def"}]`,
+		`[{"oldText":"def","newText":"def"}]`,
+		`[{"oldText":"abc","newText":"x"}]`,
+		`[{"oldText":"aa","newText":"x"}]`,
+		`[{"oldText":"def","newText":"x"},{"oldText":"x","newText":"y"}]`,
+		`[{"oldText":"cde","newText":"x"},{"oldText":"ef","newText":"y"}]`,
+	} {
+		got := run(t, Edit(dir), `{"path":"f","edits":`+edits+`}`)
+		if !got.IsError || contents(t, dir, "f") != original {
+			t.Errorf("expected rejection: %s, got %q", edits, got.Text())
+		}
+	}
+}
+
+func TestEditReadText(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "f", "\ufeffone\r\ntwo\nthree\n")
+	read := run(t, Read(dir), `{"path":"f"}`)
+	if read.Text() != "one\ntwo\nthree" {
+		t.Fatalf("read: %q", read.Text())
+	}
+	r := run(t, Edit(dir), `{"path":"f","edits":[{"oldText":"two\nthree","newText":"x\ny"},{"oldText":"one","newText":"a\nb"}]}`)
+	if r.IsError || contents(t, dir, "f") != "\ufeffa\r\nb\r\nx\ny\n" {
+		t.Fatalf("edit: %q, file: %q", r.Text(), contents(t, dir, "f"))
+	}
+	const repeated = "a\r\nb\r\na\nb\n"
+	put(t, dir, "f", repeated)
+	r = run(t, Edit(dir), `{"path":"f","edits":[{"oldText":"a\nb","newText":"x"}]}`)
+	if !r.IsError || contents(t, dir, "f") != repeated {
+		t.Fatal("ambiguous edit changed the file")
+	}
+}
+
+func TestFileTargets(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "f", "original")
+	if !run(t, Write(dir), `{"path":"f/","content":"new"}`).IsError || contents(t, dir, "f") != "original" {
+		t.Fatal("accepted a trailing separator")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	link := filepath.Join(dir, "dangling")
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	if !run(t, Write(dir), `{"path":"dangling","content":"new"}`).IsError {
+		t.Fatal("overwrote a dangling link")
+	}
+	if target, err := os.Readlink(link); err != nil || target != "missing" {
+		t.Fatalf("dangling link: %q, %v", target, err)
+	}
+	if !run(t, Write(dir), `{"path":"/dev/null","content":""}`).IsError ||
+		!run(t, Edit(dir), `{"path":"/dev/null","edits":[{"oldText":"x","newText":"y"}]}`).IsError {
+		t.Fatal("accepted a device")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub/dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"link": "sub/dir", "alias": "sub/f"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := run(t, Write(dir), `{"path":"link/../f","content":"new"}`); r.IsError || contents(t, dir, "f") != "original" {
+		t.Fatalf("wrong target: %s", r.Text())
+	}
+	if err := os.Chmod(filepath.Join(dir, "sub/f"), 0751); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, Edit(dir), `{"path":"alias","edits":[{"oldText":"new","newText":"done"}]}`)
+	fi, err := os.Stat(filepath.Join(dir, "sub/f"))
+	if r.IsError || err != nil || fi.Mode().Perm() != 0751 || contents(t, dir, "sub/f") != "done" {
+		t.Fatalf("target or mode changed: %v, %s", err, r.Text())
 	}
 }
