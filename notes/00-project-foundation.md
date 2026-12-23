@@ -32,19 +32,31 @@ Future agent code can consume ordinary Go values without importing Cobra.
 
 ## Build and test
 
-Use Go 1.27.5 or later. The first build downloads dependencies if they are
-missing from the module cache.
+Use Go 1.27.5 or later. The first build downloads missing dependencies.
+Run `make deps` to download them ahead of time.
 
 ```sh
-make build
-./bin/tovi --version
-make test
+make help
+make run ARGS=--version
 make check
-make clean
 ```
 
-`make check` verifies formatting, runs `go vet`, runs the tests and builds
-the executable. Run `go test -race ./...` for a separate race check.
+`make run` calls `make build` and passes `ARGS` to the executable in `bin/`.
+`make check` runs `make lint`, `make test`, and `make build`. The lint step
+checks formatting and runs `go vet`. Use `make fmt` to apply formatting.
+Run `go test -race ./...` for a separate race check.
+
+### Cross-compilation
+
+`make show-platform` prints the host, the local build target, and the
+platforms that `make dist` builds. To build only Linux on arm64, run
+
+```sh
+make dist PLATFORMS=linux/arm64
+```
+
+The result is `bin/dist/tovi-linux-arm64`. Omit `PLATFORMS` to build all
+six targets. `make clean` removes both local and cross-compiled binaries.
 
 ## What's next
 

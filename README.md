@@ -10,25 +10,20 @@
 
 <p align="center">
   <a href="https://github.com/argobell/tovi/issues/1">Roadmap</a>
+  · <a href="notes/">Development notes</a>
   · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-## Status
+## Quick start
 
-The [core types and events](notes/01-core-types-and-events.md) now cover text and image messages, tool calls, results, and agent events. The [provider layer](notes/02-ai-provider-layer.md) streams OpenAI-compatible Chat Completions and includes an offline example. The CLI currently supports help and version output.
-
-## Build from source
-
-From the repository root, use Go 1.27.5 or later to build and run Tovi.
+Requires Go 1.27.5 or later. The CLI currently supports `--help` and `--version`.
 
 ```sh
-go build -o bin/ .
-./bin/tovi --help
-./bin/tovi --version
+go run . --help
 ```
 
-On Windows, run `bin\tovi.exe`. See the [project foundation notes](notes/00-project-foundation.md) for the CLI design and test commands.
+Run `make help` for build and test commands.
 
 ## Acknowledgments
 
-Tovi will reimplement [Tau](https://github.com/huggingface/tau) in Go, following [Pi](https://github.com/badlogic/pi-mono) in keeping the agent core independent of its terminal interface.
+Tovi is a Go port of [Tau](https://github.com/huggingface/tau) inspired by [Pi](https://github.com/badlogic/pi-mono).
