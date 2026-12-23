@@ -26,7 +26,7 @@ func NewOpenAI(config OpenAIConfig, client *http.Client) *OpenAI {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	config.BaseURL = baseURL(config.BaseURL)
+	config.BaseURL = baseURL(config.BaseURL, defaultBaseURL)
 	return &OpenAI{config: config, client: client}
 }
 
