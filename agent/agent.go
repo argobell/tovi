@@ -16,6 +16,8 @@ type State struct {
 	IsRunning        bool
 	StreamingMessage *ai.AssistantMessage
 	PendingToolCalls []string
+	PendingSteering  int
+	PendingFollowUp  int
 	ErrorMessage     string
 }
 
@@ -25,6 +27,8 @@ type Agent struct {
 	state     State
 	cancel    context.CancelFunc
 	listeners []*subscription
+	steering  []ai.Message
+	followUp  []ai.Message
 }
 
 type subscription struct {
@@ -40,6 +44,8 @@ func (a *Agent) State() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	state := a.state
+	state.PendingSteering = len(a.steering)
+	state.PendingFollowUp = len(a.followUp)
 	state.Messages = slices.Clone(state.Messages)
 	state.PendingToolCalls = slices.Clone(state.PendingToolCalls)
 	if m := state.StreamingMessage; m != nil {
@@ -61,6 +67,39 @@ func (a *Agent) ReplaceMessages(messages []ai.Message) error {
 		return ErrBusy
 	}
 	a.state = State{Messages: slices.Clone(messages)}
+	a.steering, a.followUp = nil, nil
+	return nil
+}
+
+func (a *Agent) Steer(content ...ai.UserContent) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.steering = append(a.steering, ai.NewUserMessage(slices.Clone(content)...))
+}
+
+func (a *Agent) FollowUp(content ...ai.UserContent) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.followUp = append(a.followUp, ai.NewUserMessage(slices.Clone(content)...))
+}
+
+func (a *Agent) ClearQueues() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.steering, a.followUp = nil, nil
+}
+
+func (a *Agent) dequeue(queues ...*[]ai.Message) ai.Message {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, queue := range queues {
+		if len(*queue) > 0 {
+			message := (*queue)[0]
+			(*queue)[0] = nil
+			*queue = (*queue)[1:]
+			return message
+		}
+	}
 	return nil
 }
 
@@ -95,6 +134,16 @@ func (a *Agent) Continue(ctx context.Context) (ai.AssistantMessage, error) {
 	return a.run(ctx, nil)
 }
 
+func (a *Agent) queuedPrompt(ctx context.Context) (ai.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if msg := a.dequeue(&a.steering, &a.followUp); msg != nil {
+		return msg, nil
+	}
+	return nil, errors.New("no queued message to continue from")
+}
+
 func (a *Agent) start(cancel context.CancelFunc, prompts []ai.Message) (LoopConfig, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -102,12 +151,23 @@ func (a *Agent) start(cancel context.CancelFunc, prompts []ai.Message) (LoopConf
 		return LoopConfig{}, ErrBusy
 	}
 	history := a.state.Messages
+	config := LoopConfig{
+		Config:             a.config,
+		Messages:           history,
+		GetSteeringMessage: func() ai.Message { return a.dequeue(&a.steering) },
+		GetFollowUpMessage: func() ai.Message { return a.dequeue(&a.followUp) },
+	}
 	if len(prompts) == 0 {
 		if len(history) == 0 {
 			return LoopConfig{}, errors.New("no messages to continue from")
 		}
 		switch history[len(history)-1].(type) {
 		case ai.UserMessage, *ai.UserMessage, ai.ToolResultMessage, *ai.ToolResultMessage:
+		case ai.AssistantMessage, *ai.AssistantMessage:
+			if len(a.steering) == 0 && len(a.followUp) == 0 {
+				return LoopConfig{}, errors.New("cannot continue from an assistant message without queued input")
+			}
+			config.initialMessage = a.queuedPrompt
 		default:
 			return LoopConfig{}, errors.New("continue requires a user message or tool result")
 		}
@@ -115,7 +175,7 @@ func (a *Agent) start(cancel context.CancelFunc, prompts []ai.Message) (LoopConf
 	a.state.IsRunning = true
 	a.state.ErrorMessage = ""
 	a.cancel = cancel
-	return LoopConfig{Config: a.config, Messages: history}, nil
+	return config, nil
 }
 
 func (a *Agent) run(ctx context.Context, prompts []ai.Message) (reply ai.AssistantMessage, err error) {
