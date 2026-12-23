@@ -116,5 +116,5 @@ broken file, fix it and run `go test ./...` without an API key.
 ## What's next
 
 [Phase 6](https://github.com/argobell/tovi/issues/1) connects the tools
-to the print-mode CLI so a user can send one prompt and stream the reply
-in the terminal.
+to the print-mode CLI so a user can send one prompt and print the final
+reply in the terminal.
