@@ -59,7 +59,7 @@ func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit 
 			}
 		}
 		emit(TurnEndEvent{Message: reply, ToolResults: results})
-		err = cmp.Or(ctx.Err(), err)
+		err = cmp.Or(err, ctx.Err())
 		if err != nil || reply.StopReason == ai.StopLength || len(results) == 0 {
 			messages := req.Messages[len(config.Messages):]
 			emit(AgentEndEvent{Messages: messages})
