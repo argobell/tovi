@@ -44,8 +44,11 @@ func textReply() ai.FakeResponse {
 func TestRunLoop(t *testing.T) {
 	provider := &ai.FakeProvider{Responses: []ai.FakeResponse{textReply()}}
 	history := []ai.Message{ai.NewUserMessage(ai.TextContent{Text: "old"}), nil, nil}
-	prompt := ai.NewUserMessage(ai.TextContent{Text: "new"})
-	config := LoopConfig{Provider: provider, System: "help", Model: ai.Model{ID: "demo"}, Messages: history[:1]}
+	prompt := ai.NewUserMessage(ai.Text("new"))
+	config := LoopConfig{
+		Config:   Config{Provider: provider, System: "help", Model: ai.Model{ID: "demo"}},
+		Messages: history[:1],
+	}
 	var events []EventType
 	var end AgentEndEvent
 	messages, err := RunLoop(t.Context(), config, []ai.Message{prompt}, func(event Event) {
@@ -159,9 +162,12 @@ func TestRunLoopInterrupted(t *testing.T) {
 func TestRunLoopToolFailure(t *testing.T) {
 	for _, fault := range []error{errors.New("execution fault"), context.Canceled} {
 		ctx, cancel := context.WithCancel(t.Context())
-		p := &ai.FakeProvider{Responses: []ai.FakeResponse{toolReply(readCall("a"), readCall("b"))}}
+		p := &ai.FakeProvider{Responses: []ai.FakeResponse{toolReply(readCall("a"), readCall("b"), readCall("c"))}}
 		tool := readTool(func(ctx context.Context, call ai.ToolCall, update func(ToolResult)) (ToolResult, error) {
-			if call.ID != "a" {
+			switch call.ID {
+			case "a":
+				return ToolResult{Content: []ai.ToolResultContent{ai.Text("found")}}, nil
+			case "c":
 				t.Fatal("ran another tool")
 			}
 			if fault == context.Canceled {
@@ -171,16 +177,38 @@ func TestRunLoopToolFailure(t *testing.T) {
 			return ToolResult{}, fault
 		})
 		var events []EventType
-		_, err := RunLoop(ctx, LoopConfig{Provider: p, Tools: []Tool{tool}}, nil, func(e Event) {
+		var history []ai.Message
+		var results []ai.ToolResultMessage
+		messages, err := RunLoop(ctx, LoopConfig{Provider: p, Tools: []Tool{tool}}, nil, func(e Event) {
 			events = append(events, e.Type())
-			if end, ok := e.(ToolExecutionEndEvent); ok && !end.Result.IsError {
-				t.Fatal("tool appeared successful")
+			switch e := e.(type) {
+			case ToolExecutionEndEvent:
+				if e.Result.IsError != (e.ToolCallID == "b") {
+					t.Fatalf("unexpected execution result: %+v", e)
+				}
+			case MessageEndEvent:
+				history = append(history, e.Message)
+			case TurnEndEvent:
+				results = e.ToolResults
 			}
 		})
 		cancel()
-		want := []EventType{AgentStart, TurnStart, MessageStart, MessageEnd, ToolExecutionStart, ToolExecutionEnd, TurnEnd, AgentEnd}
+		want := []EventType{
+			AgentStart, TurnStart, MessageStart, MessageEnd,
+			ToolExecutionStart, ToolExecutionEnd, MessageStart, MessageEnd,
+			ToolExecutionStart, ToolExecutionEnd, MessageStart, MessageEnd,
+			MessageStart, MessageEnd, TurnEnd, AgentEnd,
+		}
 		if !errors.Is(err, fault) || !slices.Equal(events, want) || len(p.Calls) != 1 {
 			t.Fatalf("events: %v, err: %v", events, err)
+		}
+		if len(results) != 3 || !reflect.DeepEqual(messages, history) || results[0].Text() != "found" || results[1].Text() != fault.Error() {
+			t.Fatalf("messages: %v, results: %v", messages, results)
+		}
+		for i, result := range results {
+			if result.ToolCallID != []string{"a", "b", "c"}[i] || result.IsError != (i != 0) || !reflect.DeepEqual(result, messages[i+1]) {
+				t.Fatalf("result %d: %+v", i, result)
+			}
 		}
 	}
 }
@@ -189,9 +217,16 @@ func TestRunLoopLength(t *testing.T) {
 	m := ai.NewAssistantMessage(ai.TextContent{Text: "cut"}, readCall("a"))
 	m.StopReason = ai.StopLength
 	p := &ai.FakeProvider{Responses: []ai.FakeResponse{{Events: []ai.StreamEvent{ai.Start{}, ai.Done{Message: m}}}}}
-	messages, err := RunLoop(t.Context(), LoopConfig{Provider: p, Tools: []Tool{fakeTool{}}}, nil, nil)
-	if err != nil || !reflect.DeepEqual(messages, []ai.Message{m}) || len(p.Calls) != 1 {
+	var events []EventType
+	messages, err := RunLoop(t.Context(), LoopConfig{Provider: p, Tools: []Tool{fakeTool{}}}, nil, func(e Event) {
+		events = append(events, e.Type())
+	})
+	want := []EventType{AgentStart, TurnStart, MessageStart, MessageEnd, MessageStart, MessageEnd, TurnEnd, AgentEnd}
+	if err != nil || !slices.Equal(events, want) || len(p.Calls) != 1 || len(messages) != 2 || !reflect.DeepEqual(messages[0], m) {
 		t.Fatalf("got %v %v", messages, err)
+	}
+	if result := messages[1].(ai.ToolResultMessage); !result.IsError || result.ToolCallID != "a" {
+		t.Fatalf("result: %+v", result)
 	}
 }
 
@@ -296,7 +331,7 @@ func TestRunLoopCancelBeforeExecution(t *testing.T) {
 			return ToolResult{}, nil
 		})
 		var last EventType
-		_, err := RunLoop(ctx, LoopConfig{Provider: p, Tools: []Tool{tool}}, nil, func(e Event) {
+		messages, err := RunLoop(ctx, LoopConfig{Provider: p, Tools: []Tool{tool}}, nil, func(e Event) {
 			last = e.Type()
 			if last == at {
 				cancel()
@@ -305,6 +340,9 @@ func TestRunLoopCancelBeforeExecution(t *testing.T) {
 		cancel()
 		if !errors.Is(err, context.Canceled) || last != AgentEnd || at == TurnStart && len(p.Calls) != 0 {
 			t.Fatalf("cancel at %s: %v, last event %s, requests %d", at, err, last, len(p.Calls))
+		}
+		if at != TurnStart && (len(messages) != 2 || !messages[1].(ai.ToolResultMessage).IsError) {
+			t.Fatalf("cancel at %s: %v", at, messages)
 		}
 	}
 }

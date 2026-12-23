@@ -59,6 +59,24 @@ func TestFakeCancel(t *testing.T) {
 	}
 }
 
+func TestFakeHistory(t *testing.T) {
+	p := &FakeProvider{Responses: []FakeResponse{{Events: []StreamEvent{Start{}, Done{}}}}}
+	call := ToolCall{ID: "a", Name: "read", Arguments: []byte(`{}`)}
+	req := Request{Messages: []Message{
+		NewAssistantMessage(call),
+		AssistantMessage{StopReason: StopAborted},
+		NewUserMessage(Text("next")),
+	}}
+	if _, err := collect(t.Context(), p, req); err != nil {
+		t.Fatal(err)
+	}
+	messages := p.Calls[0].Messages
+	result, ok := messages[1].(ToolResultMessage)
+	if !ok || !result.IsError || result.ToolCallID != call.ID || result.ToolName != call.Name || result.Text() == "" {
+		t.Fatalf("missing error result: %+v", messages)
+	}
+}
+
 func TestResponseMetadata(t *testing.T) {
 	m := NewAssistantMessage(TextContent{Text: "answer"})
 	m.Model = "model"

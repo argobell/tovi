@@ -5,6 +5,11 @@ import (
 	"testing"
 )
 
+func TestUserContent(t *testing.T) {
+	m := NewUserMessage(Text("look"), Image([]byte("abc"), "image/png"))
+	checkJSON(t, m.Content, `[{"type":"text","text":"look"},{"type":"image","data":"YWJj","mimeType":"image/png"}]`)
+}
+
 func TestContentJSON(t *testing.T) {
 	for _, wire := range []string{
 		`{"type":"text","text":"hello","textSignature":"s"}`,

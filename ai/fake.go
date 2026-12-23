@@ -20,7 +20,11 @@ type FakeResponse struct {
 
 func (p *FakeProvider) Stream(ctx context.Context, r Request) iter.Seq2[StreamEvent, error] {
 	return streamResponse(ctx, r.Model, func(builder *assistantMessageBuilder, emit func(StreamEvent) bool) error {
-		r.Messages, r.Tools = slices.Clone(r.Messages), slices.Clone(r.Tools)
+		messages, err := transformMessages(r.Messages)
+		if err != nil {
+			return err
+		}
+		r.Messages, r.Tools = messages, slices.Clone(r.Tools)
 		p.Calls = append(p.Calls, r)
 		if len(p.Responses) == 0 {
 			return errors.New("fake provider: no response left")

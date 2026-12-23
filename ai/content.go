@@ -39,6 +39,14 @@ type ImageContent struct {
 	MIMEType string `json:"mimeType"`
 }
 
+func Text(text string) TextContent {
+	return TextContent{Text: text}
+}
+
+func Image(data []byte, mimeType string) ImageContent {
+	return ImageContent{Data: base64.StdEncoding.EncodeToString(data), MIMEType: mimeType}
+}
+
 type ThinkingContent struct {
 	Thinking          string `json:"thinking"`
 	ThinkingSignature string `json:"thinkingSignature,omitempty"`
