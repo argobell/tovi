@@ -97,17 +97,24 @@ Use `nil` if you only need the result. A slow callback pauses the loop.
   `update` during `Execute` to report progress. Only its final result becomes
   a message.
 - `TurnEndEvent` contains the assistant reply and that turn's tool results.
-  The loop continues when there are results to send back. A reply cut
-  short by the token limit ends the run without executing its calls.
+  After a normal tool batch the loop sends the results back to the model.
 
 ## Failures and cancellation
 
 An unknown tool or a result with `IsError` gives the model a chance to
-recover. A Go error from a tool ends the run after a failed tool event.
-The loop returns the error and the messages produced so far. A provider
-failure preserves partial output in an assistant message marked `error`
-or `aborted`. Inspect an interrupted run before reusing its messages.
-It may contain a failed reply or tool calls without results.
+recover. A Go error from a tool or context cancellation ends the run.
+The loop returns both the error and the messages produced so far.
+
+Suppose the model requests three tools and the second fails with a Go
+error. The loop keeps the first result, records the failure for the second
+and marks the third as skipped. All three results emit message events.
+Only the first two calls emit tool execution events.
+
+A reply cut short by the token limit ends the run with `StopLength`. Any
+calls in that final reply receive error results without running. If the
+stream breaks before `Done`, the loop keeps the partial assistant message
+marked `error` or `aborted`. Its calls are unconfirmed and receive no results.
+The providers skip that message when preparing the next request.
 
 There is no turn limit. Pass a context with a deadline to bound the run.
 Tools should honor that context and report progress synchronously before

@@ -63,8 +63,8 @@ with `StopNormal`. To script a specific final reply, set `Done.Message`.
 A nil `Content` keeps the assembled blocks. An explicit empty slice clears
 them. The fake fills in any missing timestamp, model ID and provider.
 
-Each iteration over a fake stream consumes one scripted response and records
-the request in `Calls`. Set `FakeResponse.Err` to simulate a failure after
+Each valid request to a fake stream consumes one scripted response and records
+the prepared request in `Calls`. Set `FakeResponse.Err` to simulate a failure after
 the scripted updates. Omit `Done` on failure. Use one fake per sequential test.
 
 ## Connect a model
@@ -90,6 +90,17 @@ an HTTP client with a timeout. Breaking before `Done` closes the response
 and marks the live message as `aborted` without another event.
 Cancellation returns the context error. HTTP failures report the status code
 without echoing the response body.
+
+## Preparing conversation history
+
+Both providers prepare a separate slice for each request. They skip assistant
+messages marked `error` or `aborted` and reject a `pending` reply. The original
+conversation still contains the partial output for display.
+
+If an earlier assistant message requested tools, each call needs a result.
+The providers keep the supplied results and fill any gaps with error results
+before the next user or assistant message, or at the end of the history.
+Each batch is independent, so a later call can reuse an earlier ID.
 
 ## How the adapter translates messages
 
@@ -121,8 +132,7 @@ From `Start` through the last update, `Partial` points to the same live
 assistant message. Read it during the iteration to redraw the reply so far.
 Treat it as read-only. If another goroutine needs an earlier version, copy
 the data it needs before advancing the stream. Only `Done.Message` confirms
-that the response finished successfully. The adapter rejects history
-containing a `pending`, `error` or `aborted` assistant message.
+that the response finished successfully.
 
 Consecutive text fragments form one block. Switching between text and
 thinking starts a new block. Tool argument fragments stay out of the
