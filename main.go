@@ -1,11 +1,20 @@
 package main
 
 import (
+	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"golang.org/x/term"
+
+	"github.com/argobell/tovi/ai"
 )
 
 const version = "0.0.1-dev"
@@ -14,27 +23,98 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
+func isTerminal(stream any) bool {
+	f, ok := stream.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
+	var printMode, noTools bool
+	var model ai.Model
+	var names []string
+	exitCode := 2
 	cmd := &cobra.Command{
-		Use:           "tovi",
-		Short:         "A minimal coding agent for your terminal.",
-		Version:       version,
-		Args:          cobra.NoArgs,
-		SilenceUsage:  true,
-		SilenceErrors: true,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
+		Use:   "tovi [options] [prompt]",
+		Short: "Tovi — A minimal coding agent for your terminal.",
+		Example: `  tovi -p "Explain this project"
+  tovi -p --tools read,edit "Fix the typo in README.md"
+  tovi -p --provider deepseek --model deepseek-flash "Fix the tests"
+  git diff | tovi "Write a commit message"`,
+		Version:      version,
+		Args:         cobra.MaximumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			selected, err := selectTools(names, noTools)
+			if err != nil {
+				return err
+			}
+			noArgs := len(args) == 0 && cmd.Flags().NFlag() == 0
+			if isTerminal(in) {
+				if !printMode && isTerminal(out) && len(args) > 0 {
+					return errors.New("use --print to run a prompt")
+				}
+			} else {
+				input, err := readInput(cmd.Context(), in)
+				if err != nil {
+					exitCode = 1
+					return err
+				}
+				if input != "" {
+					args = append([]string{input}, args...)
+				}
+			}
+			prompt := strings.Join(args, "\n\n")
+			if strings.TrimSpace(prompt) == "" {
+				if noArgs {
+					return cmd.Help()
+				}
+				return errors.New("missing prompt")
+			}
+			config, err := printConfig(model, selected)
+			if err != nil {
+				return err
+			}
+			exitCode = 1
+			return runPrint(cmd.Context(), config, prompt, out)
 		},
 	}
+	flags := cmd.Flags()
+	flags.SortFlags = false
+	flags.BoolVarP(&printMode, "print", "p", false, "Print the final response and exit")
+	flags.StringVar(&model.Provider, "provider", cmp.Or(os.Getenv("TOVI_PROVIDER"), "openai"), "Model provider (openai, deepseek)")
+	flags.StringVar(&model.ID, "model", os.Getenv("TOVI_MODEL"), "Model to use")
+	flags.StringSliceVarP(&names, "tools", "t", nil, "Select tools to use")
+	flags.BoolVar(&noTools, "no-tools", false, "Disable all tools")
+	flags.BoolP("help", "h", false, "Show help")
+	flags.BoolP("version", "v", false, "Show version")
+	cmd.MarkFlagsMutuallyExclusive("tools", "no-tools")
+	cmd.SetErrPrefix("tovi:")
+	cmd.SetHelpFunc(showHelp)
 	cmd.SetVersionTemplate("{{.Name}} {{.Version}}\n")
-	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.SetArgs(args)
-	cmd.SetIn(in)
 	cmd.SetOut(out)
 	cmd.SetErr(errOut)
-	if err := cmd.Execute(); err != nil {
-		fmt.Fprintln(errOut, "tovi:", err)
-		return 2
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return 130
+		}
+		return exitCode
 	}
 	return 0
+}
+
+func showHelp(cmd *cobra.Command, _ []string) {
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "%s\n\nUsage:\n  %s\n\nOptions:\n", cmd.Short, cmd.Use)
+	values := map[string]string{"provider": " <name>", "model": " <id>", "tools": " <names>"}
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		short := "    "
+		if f.Shorthand != "" {
+			short = "-" + f.Shorthand + ", "
+		}
+		fmt.Fprintf(out, "  %s--%-19s%s\n", short, f.Name+values[f.Name], f.Usage)
+	})
+	fmt.Fprintf(out, "\nExamples:\n%s\n", cmd.Example)
 }
