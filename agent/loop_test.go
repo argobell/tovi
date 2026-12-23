@@ -44,8 +44,11 @@ func textReply() ai.FakeResponse {
 func TestRunLoop(t *testing.T) {
 	provider := &ai.FakeProvider{Responses: []ai.FakeResponse{textReply()}}
 	history := []ai.Message{ai.NewUserMessage(ai.TextContent{Text: "old"}), nil, nil}
-	prompt := ai.NewUserMessage(ai.TextContent{Text: "new"})
-	config := LoopConfig{Provider: provider, System: "help", Model: ai.Model{ID: "demo"}, Messages: history[:1]}
+	prompt := ai.NewUserMessage(ai.Text("new"))
+	config := LoopConfig{
+		Config:   Config{Provider: provider, System: "help", Model: ai.Model{ID: "demo"}},
+		Messages: history[:1],
+	}
 	var events []EventType
 	var end AgentEndEvent
 	messages, err := RunLoop(t.Context(), config, []ai.Message{prompt}, func(event Event) {

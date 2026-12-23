@@ -11,12 +11,16 @@ import (
 	"github.com/argobell/tovi/ai"
 )
 
-type LoopConfig struct {
+type Config struct {
 	Provider ai.Provider
 	Model    ai.Model
 	System   string
-	Messages []ai.Message
 	Tools    []Tool
+}
+
+type LoopConfig struct {
+	Config
+	Messages []ai.Message
 }
 
 func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit func(Event)) ([]ai.Message, error) {
