@@ -427,8 +427,52 @@ data: [DONE]
 	}
 }
 
+func TestChatInterruptedHistory(t *testing.T) {
+	p := localProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []chatMessage `json:"messages"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+			return
+		}
+		m := body.Messages
+		if len(m) != 7 || m[0].Role != "user" || m[1].ReasoningContent != "check" ||
+			m[2].ToolCallID != "b" || m[2].Content != "found" || m[3].ToolCallID != "a" ||
+			m[4].Role != "user" || m[5].Role != "assistant" || m[6].ToolCallID != "b" {
+			t.Errorf("unexpected history: %+v", m)
+		}
+		fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+	})
+	a := ToolCall{ID: "a", Name: "read", Arguments: jsontext.Value(`{}`)}
+	b := a
+	b.ID = "b"
+	first := NewAssistantMessage(ThinkingContent{Thinking: "check", ThinkingSignature: "reasoning_content"}, a, b)
+	first.Provider, first.Model, first.StopReason = "test", "demo", StopToolUse
+	result := NewToolResultMessage("b", "read", Text("found"))
+	failed := NewAssistantMessage(a)
+	failed.StopReason = StopError
+	aborted := NewAssistantMessage(Text("partial"))
+	aborted.StopReason = StopAborted
+	req := prompt()
+	req.Model.Provider = "test"
+	req.Messages = append(req.Messages, &first, &result, failed, &aborted, NewUserMessage(Text("again")), NewAssistantMessage(b))
+	before, err := json.Marshal(req.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collect(t.Context(), p, req); err != nil {
+		t.Fatal(err)
+	}
+	checkJSON(t, req.Messages, string(before))
+}
+
 func TestInvalidRequest(t *testing.T) {
-	for _, reason := range []StopReason{StopPending, StopError, StopAborted} {
+	for _, reason := range []StopReason{StopPending, "unknown"} {
 		req := prompt()
 		req.Messages = append(req.Messages, AssistantMessage{StopReason: reason})
 		if _, err := buildChatPayload(req); err == nil {

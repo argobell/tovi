@@ -126,6 +126,10 @@ func buildChatPayload(r Request) ([]byte, error) {
 	if r.Model.ID == "" {
 		return nil, errors.New("missing model ID")
 	}
+	history, err := transformMessages(r.Messages)
+	if err != nil {
+		return nil, err
+	}
 	var messages []chatMessage
 	if r.System != "" {
 		messages = append(messages, chatMessage{Role: "system", Content: r.System})
@@ -137,7 +141,7 @@ func buildChatPayload(r Request) ([]byte, error) {
 			pending = nil
 		}
 	}
-	for _, msg := range r.Messages {
+	for _, msg := range history {
 		var out chatMessage
 		if m, ok := valueAs[UserMessage](msg); ok {
 			flush()
@@ -149,12 +153,6 @@ func buildChatPayload(r Request) ([]byte, error) {
 			out.Content = parts
 		} else if m, ok := valueAs[AssistantMessage](msg); ok {
 			flush()
-			if err := m.validate(); err != nil {
-				return nil, err
-			}
-			if !m.StopReason.complete() {
-				return nil, errors.New("cannot send an incomplete assistant message")
-			}
 			out.Role = "assistant"
 			out.Content = m.Text()
 			out.replayThinking(m, r.Model)
