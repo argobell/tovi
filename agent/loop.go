@@ -20,7 +20,22 @@ type Config struct {
 
 type LoopConfig struct {
 	Config
-	Messages []ai.Message
+	Messages           []ai.Message
+	GetSteeringMessage func() ai.Message
+	GetFollowUpMessage func() ai.Message
+	initialMessage     func(context.Context) (ai.Message, error)
+}
+
+func (c LoopConfig) nextMessage(allowFollowUp bool) ai.Message {
+	if c.GetSteeringMessage != nil {
+		if msg := c.GetSteeringMessage(); msg != nil {
+			return msg
+		}
+	}
+	if allowFollowUp && c.GetFollowUpMessage != nil {
+		return c.GetFollowUpMessage()
+	}
+	return nil
 }
 
 func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit func(Event)) ([]ai.Message, error) {
@@ -43,12 +58,29 @@ func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit 
 	}
 
 	emit(AgentStartEvent{})
+	var next ai.Message
+	if config.initialMessage != nil {
+		var err error
+		next, err = config.initialMessage(ctx)
+		if err != nil {
+			emit(AgentEndEvent{})
+			return nil, err
+		}
+	}
 	emit(TurnStartEvent{})
 	for _, prompt := range prompts {
 		emit(MessageStartEvent{Message: prompt})
 		emit(MessageEndEvent{Message: prompt})
 	}
+	if next == nil && ctx.Err() == nil {
+		next = config.nextMessage(false)
+	}
 	for {
+		if next != nil {
+			req.Messages = append(req.Messages, next)
+			emit(MessageStartEvent{Message: next})
+			emit(MessageEndEvent{Message: next})
+		}
 		reply, err := streamAssistantResponse(ctx, config.Provider, req, emit)
 		req.Messages = append(req.Messages, reply)
 		var results []ai.ToolResultMessage
@@ -59,13 +91,17 @@ func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit 
 			}
 		}
 		emit(TurnEndEvent{Message: reply, ToolResults: results})
-		err = cmp.Or(ctx.Err(), err)
-		if err != nil || reply.StopReason == ai.StopLength || len(results) == 0 {
-			messages := req.Messages[len(config.Messages):]
-			emit(AgentEndEvent{Messages: messages})
-			return messages, err
+		err = cmp.Or(err, ctx.Err())
+		if err == nil && reply.StopReason != ai.StopLength {
+			next = config.nextMessage(len(results) == 0)
+			if next != nil || len(results) > 0 {
+				emit(TurnStartEvent{})
+				continue
+			}
 		}
-		emit(TurnStartEvent{})
+		messages := req.Messages[len(config.Messages):]
+		emit(AgentEndEvent{Messages: messages})
+		return messages, err
 	}
 }
 

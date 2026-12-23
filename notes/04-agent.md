@@ -91,22 +91,59 @@ Only one run can own an agent at a time. While `IsRunning` is true,
 `Prompt`, `Continue`, `Reset` and `ReplaceMessages` return `agent.ErrBusy`.
 The agent stays busy through the last `AgentEndEvent` callback.
 
+## Steering and follow-ups
+
+Use `Steer` to change the next step and `FollowUp` to queue another task.
+Both accept the same text and image blocks as `Prompt`. You can call them
+from a subscriber or another goroutine while the agent runs.
+
+```go
+a.Steer(ai.Text("Focus on the failing test."))
+a.FollowUp(ai.Text("Summarize the changes."))
+```
+
+If the model requested two tools, the loop finishes both before sending
+the steering message along with their results. The summary waits until
+the model finishes without requesting tools and no steering is waiting.
+Each queue keeps arrival order. The loop takes at most one queued message
+per turn, including the first turn of a new prompt.
+
+Queueing a message on an idle agent leaves it waiting. `State()` reports
+the counts in `PendingSteering` and `PendingFollowUp`. A message leaves
+its queue when selected for a turn. It enters history at `MessageEnd`.
+
+For a new prompt, the loop checks steering after the first `TurnStart`.
+When continuing from an assistant reply or starting a later turn, the
+agent selects queued input before `TurnStart`. Cancelling at that event
+still records the selected message and the aborted reply. The message
+stays in history and will not be queued again.
+
+Direct callers of `RunLoop` can supply `GetSteeringMessage` and
+`GetFollowUpMessage` on `LoopConfig`. Each callback returns one message
+or `nil` when its queue is empty. Empty callbacks leave the usual loop
+behavior unchanged.
+
 ## Stopping and continuing
 
 `Abort()` requests cancellation. The running call returns after the
 provider or tool observes cancellation and the loop finishes recording
 results. Both `Prompt` and `Continue` return the last assistant reply and
 the run error. A partial reply can still contain text worth displaying.
+If a tool fails and a subscriber then cancels the run, the caller still
+receives the original tool error.
 
-- Use `Prompt` for a new instruction, including after an interrupted reply.
+- Cancellation, a run error or a token limit leaves unconsumed messages
+  queued. A new `Prompt` still uses those queues. Call `ClearQueues()`
+  first to discard pending instructions while keeping the conversation.
 - Use `ReplaceMessages` to load a conversation. If it ends with a user
   message or a tool result, `Continue(ctx)` asks the model for the next
   reply without adding another prompt.
-- `Continue` checks the stored history before the provider prepares its
-  request. Empty history and any assistant ending, including `aborted`
-  or `error`, return an error without contacting the provider.
-- `Reset` clears the history and the last error. Configuration and
-  subscriptions survive a reset.
+- After an assistant reply, `Continue` needs queued input. It takes a
+  steering message first, then a follow-up if no steering is waiting.
+  With both queues empty it returns an error, even after `aborted` or
+  `error`. An empty conversation always needs a first prompt.
+- `Reset` and `ReplaceMessages` clear both queues and the last error.
+  `Reset` also clears the history. Configuration and subscriptions survive.
 
 ## Build and test
 
@@ -119,5 +156,5 @@ go test -bench=. -benchmem ./agent
 
 ## What's next
 
-The rest of [Phase 4](https://github.com/argobell/tovi/issues/1) adds
-steering messages between turns and follow-ups when the task finishes.
+[Phase 5](https://github.com/argobell/tovi/issues/1) adds the built-in
+coding tools `read`, `write`, `edit` and `bash`.

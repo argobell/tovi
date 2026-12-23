@@ -213,6 +213,26 @@ func TestRunLoopToolFailure(t *testing.T) {
 	}
 }
 
+func TestRunLoopErrorBeforeCancellation(t *testing.T) {
+	fault := errors.New("execution fault")
+	tool := readTool(func(context.Context, ai.ToolCall, func(ToolResult)) (ToolResult, error) {
+		return ToolResult{}, fault
+	})
+	for _, at := range []EventType{ToolExecutionEnd, TurnEnd} {
+		ctx, cancel := context.WithCancel(t.Context())
+		p := &ai.FakeProvider{Responses: []ai.FakeResponse{toolReply(readCall("a"))}}
+		messages, err := RunLoop(ctx, LoopConfig{Provider: p, Tools: []Tool{tool}}, nil, func(e Event) {
+			if e.Type() == at {
+				cancel()
+			}
+		})
+		cancel()
+		if !errors.Is(err, fault) || len(messages) != 2 || messages[1].Text() != fault.Error() {
+			t.Fatalf("cancel at %s: messages %v, err %v", at, messages, err)
+		}
+	}
+}
+
 func TestRunLoopLength(t *testing.T) {
 	m := ai.NewAssistantMessage(ai.TextContent{Text: "cut"}, readCall("a"))
 	m.StopReason = ai.StopLength
