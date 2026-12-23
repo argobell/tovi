@@ -14,6 +14,10 @@ const (
 	maxBytes = 50 << 10
 )
 
+func Default(cwd string) []agent.Tool {
+	return []agent.Tool{Read(cwd), Write(cwd), Edit(cwd), Bash(cwd)}
+}
+
 type tool[T any] struct {
 	definition       ai.Tool
 	promptSnippet    string
