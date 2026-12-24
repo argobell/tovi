@@ -9,26 +9,108 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/argobell/tovi/issues/1">Roadmap</a>
+  <a href="#quick-start">Quick start</a>
+  · <a href="#go-sdk">Go SDK</a>
+  · <a href="https://github.com/argobell/tovi/issues/1">Roadmap</a>
   · <a href="notes/">Development notes</a>
   · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
+Tovi can read files, edit code, and run shell commands. Give it a task or pipe in some context. Only the final reply goes to stdout.
+
+```sh
+git diff | tovi --no-tools "Write a commit message"
+```
+
 ## Quick start
 
-Use Go 1.27.5 or later. Set `DEEPSEEK_API_KEY` and run a prompt from the repository root.
+Install with Go 1.27.5 or later.
+
+```sh
+go install github.com/argobell/tovi@latest
+```
+
+Prebuilt binaries for macOS, Linux, and Windows are available on [GitHub Releases](https://github.com/argobell/tovi/releases).
+
+Tovi supports OpenAI and DeepSeek. To try DeepSeek, set `DEEPSEEK_API_KEY` in your shell and run these commands from a project directory.
+By default, Tovi can read and write files and run Bash commands without asking for approval.
 
 ```sh
 export TOVI_PROVIDER=deepseek
 export TOVI_MODEL=deepseek-flash
-go run . -p --tools read "Explain this project"
-git diff | go run . --no-tools "Review this diff"
+
+tovi -p "Explain how this project works"
 ```
 
-Tovi prints the final reply. By default, the agent can read and edit files and run Bash commands without approval.
+## Usage
 
-See [Print mode](notes/06-print-mode-cli.md) for OpenAI setup and tool selection. Run `make help` for build and test commands.
+Explore a codebase with read-only access.
 
-## Acknowledgments
+```sh
+tovi -p --tools read "Where is authentication handled?"
+```
 
-Tovi is a Go port of [Tau](https://github.com/huggingface/tau) inspired by [Pi](https://github.com/badlogic/pi-mono).
+Allow Tovi to read and edit existing files.
+
+```sh
+tovi -p --tools read,edit "Fix the typo in README.md"
+```
+
+Pipe in test output to diagnose a failure without giving Tovi access to tools.
+
+```sh
+go test ./... 2>&1 | tovi --no-tools "Explain the failures"
+```
+
+Run `tovi --help` for all options. See [Print mode](notes/06-print-mode-cli.md) for provider configuration, tools, and exit codes.
+
+## Go SDK
+
+Add Tovi to an existing Go module.
+
+```sh
+go get github.com/argobell/tovi
+```
+
+This agent uses DeepSeek's OpenAI-compatible API and only the `read` tool. Set `DEEPSEEK_API_KEY`, save the example as `main.go`, and run `go run main.go` from a directory containing `README.md`.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/argobell/tovi/agent"
+	"github.com/argobell/tovi/ai"
+	"github.com/argobell/tovi/coding/tools"
+)
+
+func main() {
+	cfg, err := ai.DeepSeekConfigFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	a := agent.New(agent.Config{
+		Provider: ai.NewOpenAI(cfg, nil),
+		Model:    ai.Model{Provider: "deepseek", ID: "deepseek-flash"},
+		Tools:    []agent.Tool{tools.Read(".")},
+	})
+
+	prompt := ai.Text("Read README.md and summarize this project.")
+	reply, err := a.Prompt(context.Background(), prompt)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(reply.Text())
+}
+```
+
+Learn how to [follow events and keep conversation history](notes/04-agent.md) or [choose tools](notes/05-coding-tools.md).
+
+## License
+
+Tovi's code and documentation are available under the [MIT License](LICENSE).
+The [Mikan artwork](assets/mikan.gif) is excluded. © 2026 argobell. All rights reserved.
