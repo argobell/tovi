@@ -36,7 +36,13 @@ func TestInvalidContent(t *testing.T) {
 			t.Errorf("accepted %s", wire)
 		}
 	}
-	if _, err := json.Marshal(ImageContent{}); err == nil {
-		t.Error("encoded empty image")
+	for _, image := range []ImageContent{
+		{},
+		{Data: "!", MIMEType: "image/png"},
+		Image([]byte("abc"), "text/plain"),
+	} {
+		if _, err := json.Marshal(image); err == nil {
+			t.Errorf("encoded invalid image %+v", image)
+		}
 	}
 }

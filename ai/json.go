@@ -22,8 +22,8 @@ func (v ThinkingContent) MarshalJSON() ([]byte, error) {
 	return json.Marshal(blockJSON[fields]{"thinking", fields(v)})
 }
 func (v ImageContent) MarshalJSON() ([]byte, error) {
-	if v.Data == "" || v.MIMEType == "" {
-		return nil, errors.New("missing image data or MIME type")
+	if err := v.Validate(); err != nil {
+		return nil, err
 	}
 	type fields ImageContent
 	return json.Marshal(blockJSON[fields]{"image", fields(v)})
