@@ -20,12 +20,12 @@ type headerJSON struct {
 	Header
 }
 
-type entryJSON struct {
-	Type      EntryType      `json:"type"`
-	ID        string         `json:"id"`
-	ParentID  *string        `json:"parentId"`
-	Timestamp time.Time      `json:"timestamp"`
-	Data      jsontext.Value `json:",embed"`
+type entryJSON[T any] struct {
+	Type      EntryType `json:"type"`
+	ID        string    `json:"id"`
+	ParentID  *string   `json:"parentId"`
+	Timestamp time.Time `json:"timestamp"`
+	Data      T         `json:",embed"`
 }
 
 func Open(path string) (*Session, error) {
@@ -74,7 +74,7 @@ func (s *Session) load(data []byte, first bool) error {
 		s.header = h.Header
 		return nil
 	}
-	row := entryJSON{ParentID: new(string)}
+	row := entryJSON[map[string]jsontext.Value]{ParentID: new(string)}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
 	}
@@ -84,53 +84,47 @@ func (s *Session) load(data []byte, first bool) error {
 	if _, ok := s.byID[row.ID]; ok {
 		return fmt.Errorf("duplicate entry %q", row.ID)
 	}
-	payload, err := decodeEntryData(row.Type, row.Data)
-	if err != nil {
-		return err
-	}
-	e := Entry{ID: row.ID, Timestamp: row.Timestamp, Data: payload}
+	e := Entry{ID: row.ID, Timestamp: row.Timestamp}
 	if row.ParentID != nil {
 		e.ParentID = *row.ParentID
-		if e.ParentID == "" {
-			return errors.New("missing parentId")
-		}
 		if _, ok := s.byID[e.ParentID]; !ok {
 			return fmt.Errorf("unknown parent %q", e.ParentID)
 		}
+	}
+	switch row.Type {
+	case Message:
+		m, err := ai.DecodeMessage(row.Data["message"])
+		if err != nil {
+			return err
+		}
+		e.Data = MessageEntry{Message: m}
+	default:
+		return fmt.Errorf("unknown entry type %q", row.Type)
 	}
 	s.add(e)
 	return nil
 }
 
-func decodeEntryData(kind EntryType, data jsontext.Value) (EntryData, error) {
-	switch kind {
-	case Message:
-		var fields struct {
-			Message jsontext.Value `json:"message"`
+func appendEntry[T EntryData](s *Session, data T) (string, error) {
+	e := Entry{ID: s.nextID(), ParentID: s.leafID, Timestamp: time.Now().UTC(), Data: data}
+	if s.path != "" {
+		row := entryJSON[T]{Type: data.Type(), ID: e.ID, Timestamp: e.Timestamp, Data: data}
+		if e.ParentID != "" {
+			row.ParentID = &e.ParentID
 		}
-		if err := json.Unmarshal(data, &fields); err != nil {
-			return nil, err
+		line, err := json.Marshal(row)
+		if err != nil {
+			return "", err
 		}
-		m, err := ai.DecodeMessage(fields.Message)
-		return MessageEntry{Message: m}, err
-	default:
-		return nil, fmt.Errorf("unknown entry type %q", kind)
+		if err := s.write(line); err != nil {
+			return "", err
+		}
 	}
+	s.add(e)
+	return e.ID, nil
 }
 
-func (s *Session) write(e Entry) error {
-	payload, err := json.Marshal(e.Data)
-	if err != nil {
-		return err
-	}
-	row := entryJSON{Type: e.Data.Type(), ID: e.ID, Timestamp: e.Timestamp, Data: payload}
-	if e.ParentID != "" {
-		row.ParentID = &e.ParentID
-	}
-	data, err := json.Marshal(row)
-	if err != nil {
-		return err
-	}
+func (s *Session) write(data []byte) error {
 	flags := os.O_WRONLY | os.O_APPEND
 	if s.create {
 		header, err := json.Marshal(headerJSON{"session", s.header})

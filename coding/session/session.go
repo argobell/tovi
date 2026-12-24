@@ -124,14 +124,7 @@ func (s *Session) AppendMessage(m ai.Message) (string, error) {
 	if reason == ai.StopPending {
 		return "", errors.New("cannot append a pending assistant message")
 	}
-	e := Entry{ID: s.nextID(), ParentID: s.leafID, Timestamp: time.Now().UTC(), Data: MessageEntry{Message: m}}
-	if s.path != "" {
-		if err := s.write(e); err != nil {
-			return "", err
-		}
-	}
-	s.add(e)
-	return e.ID, nil
+	return appendEntry(s, MessageEntry{Message: m})
 }
 
 func (s *Session) Messages() []ai.Message {
