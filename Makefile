@@ -29,7 +29,7 @@ dist:
 	@set -e; for platform in $(PLATFORMS); do \
 		export GOOS=$${platform%/*} GOARCH=$${platform#*/} CGO_ENABLED=0; \
 		echo "Building $$platform"; \
-		go build -o bin/dist/$(BINARY_NAME)-$$GOOS-$$GOARCH$$(go env GOEXE) .; \
+		go build -trimpath -o bin/dist/$(BINARY_NAME)-$$GOOS-$$GOARCH$$(go env GOEXE) .; \
 	done
 
 show-platform:
