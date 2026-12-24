@@ -21,6 +21,7 @@ type Config struct {
 	Model    ai.Model
 	System   string
 	Tools    []agent.Tool
+	Hooks    agent.Hooks
 
 	CWD     string
 	Session *session.Session
@@ -62,6 +63,7 @@ func NewAgentSession(config Config) (*AgentSession, error) {
 		Model:    config.Model,
 		System:   cmp.Or(config.System, defaultSystem),
 		Tools:    config.Tools,
+		Hooks:    config.Hooks,
 	})
 	if err := a.ReplaceMessages(config.Session.Messages()); err != nil {
 		return nil, err
