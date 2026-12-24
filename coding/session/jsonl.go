@@ -2,7 +2,7 @@ package session
 
 import (
 	"bufio"
-	"cmp"
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -41,17 +41,21 @@ func Open(path string) (*Session, error) {
 	s := &Session{path: path, byID: make(map[string]int)}
 	r := bufio.NewReader(f)
 	for line := 1; ; line++ {
-		data, err := r.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
+		data, readErr := r.ReadBytes('\n')
+		if readErr != nil && readErr != io.EOF {
+			return nil, readErr
 		}
 		if len(data) == 0 && line > 1 {
 			break
 		}
-		if err := s.load(data, line == 1); err != nil {
+		if err := s.load(data, line == 1, readErr == io.EOF); err != nil {
 			return nil, fmt.Errorf("%s: line %d: %w", path, line, err)
 		}
-		if err == io.EOF {
+		if s.tail != nil {
+			break
+		}
+		s.size += int64(len(data))
+		if readErr == io.EOF {
 			s.needsNewline = true
 			break
 		}
@@ -59,7 +63,7 @@ func Open(path string) (*Session, error) {
 	return s, nil
 }
 
-func (s *Session) load(data []byte, first bool) error {
+func (s *Session) load(data jsontext.Value, first, last bool) error {
 	if first {
 		var h headerJSON
 		if err := json.Unmarshal(data, &h); err != nil {
@@ -76,6 +80,10 @@ func (s *Session) load(data []byte, first bool) error {
 	}
 	row := entryJSON[map[string]jsontext.Value]{ParentID: new(string)}
 	if err := json.Unmarshal(data, &row); err != nil {
+		if last && data.Kind() == '{' && errors.Is(err, io.ErrUnexpectedEOF) {
+			s.tail = data
+			return nil
+		}
 		return err
 	}
 	if row.ID == "" || row.Timestamp.IsZero() {
@@ -105,6 +113,30 @@ func (s *Session) load(data []byte, first bool) error {
 	return nil
 }
 
+func (s *Session) discardTail() error {
+	if s.tail == nil {
+		return nil
+	}
+	f, err := os.OpenFile(s.path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tail := make([]byte, len(s.tail)+1)
+	n, err := f.ReadAt(tail, s.size)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if !bytes.Equal(tail[:n], s.tail) {
+		return fmt.Errorf("session file changed: %s", s.path)
+	}
+	if err := f.Truncate(s.size); err != nil {
+		return err
+	}
+	s.tail = nil
+	return nil
+}
+
 func appendEntry[T EntryData](s *Session, data T) (string, error) {
 	e := Entry{ID: s.nextID(), ParentID: s.leafID, Timestamp: time.Now().UTC(), Data: data}
 	if s.path != "" {
@@ -126,7 +158,8 @@ func appendEntry[T EntryData](s *Session, data T) (string, error) {
 
 func (s *Session) write(data []byte) error {
 	flags := os.O_WRONLY | os.O_APPEND
-	if s.create {
+	creating := s.size == 0
+	if creating {
 		header, err := json.Marshal(headerJSON{"session", s.header})
 		if err != nil {
 			return err
@@ -139,14 +172,26 @@ func (s *Session) write(data []byte) error {
 	} else if s.needsNewline {
 		data = append([]byte{'\n'}, data...)
 	}
+	if err := s.discardTail(); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(s.path, flags, 0600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(data, '\n'))
-	if err := cmp.Or(err, f.Close()); err != nil {
+	data = append(data, '\n')
+	n, err := f.Write(data)
+	if err := errors.Join(err, f.Close()); err != nil {
+		if creating {
+			return errors.Join(err, os.Remove(s.path))
+		}
+		if n > 0 {
+			s.tail = data[:n]
+			return errors.Join(err, s.discardTail())
+		}
 		return err
 	}
-	s.create, s.needsNewline = false, false
+	s.size += int64(n)
+	s.needsNewline = false
 	return nil
 }

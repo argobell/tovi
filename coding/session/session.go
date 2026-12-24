@@ -51,8 +51,9 @@ type Session struct {
 	byID         map[string]int
 	leafID       string
 	path         string
-	create       bool
 	needsNewline bool
+	size         int64
+	tail         []byte
 }
 
 func randomID(size int) string {
@@ -79,7 +80,6 @@ func Create(cwd, dir string) (*Session, error) {
 	}
 	s := New(cwd)
 	s.path = filepath.Join(dir, s.header.ID+".jsonl")
-	s.create = true
 	return s, nil
 }
 
