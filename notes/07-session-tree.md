@@ -74,13 +74,14 @@ before the first entry, so the next message becomes another root.
 
 ## What survives a restart
 
-`Create(cwd, dir)` and `Open(path)` resolve relative storage paths when
-you call them. Changing the process working directory later keeps writes
-in the original location. `Create` waits for the first message before
-creating `<dir>/<session-id>.jsonl`.
+`Create(cwd, dir)` resolves both the project directory and the storage
+directory to absolute paths. It waits for the first message before
+creating `<dir>/<session-id>.jsonl`. `Open(path)` resolves the file path
+once, so later changes to the process working directory keep writes in
+the original location.
 
-The first line is a version 1 header with the
-session ID, creation time and working directory. Each following line is a
+The first line is a version 1 header with the session ID, creation time
+and working directory. Each following line is a
 typed entry with an ID, a parent ID, a timestamp and a complete message.
 A root has `"parentId":null`. Header and entry times use UTC. Messages
 keep their original Unix millisecond timestamps.
@@ -99,6 +100,12 @@ Use one writer per file. Treat message content as read-only. Session files
 contain the full conversation, including images, thinking blocks and tool
 results. A malformed record, duplicate ID or missing parent stops loading
 with the file path and line number.
+
+An interrupted write can leave a partial JSON object at the end of the
+file. If the last line ends mid-object without a newline, `Open` restores
+the complete entries and leaves the file untouched. The next append
+discards the fragment only if its bytes are unchanged. A complete final
+entry without a newline is preserved.
 
 ## Restore an agent
 
