@@ -116,6 +116,7 @@ func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit 
 		var decision TurnDecision
 		var hookErr error
 		if finish := config.Hooks.FinishTurn; finish != nil {
+			err = cmp.Or(err, ctx.Err())
 			decision, hookErr = finish(ctx, Turn{
 				Message: reply, ToolResults: results,
 				Messages: req.Messages, NewMessages: messages,

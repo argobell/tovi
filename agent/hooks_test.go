@@ -135,6 +135,32 @@ func TestTurnStop(t *testing.T) {
 	}
 }
 
+func TestFinishTurnCancellationOrder(t *testing.T) {
+	fault := errors.New("finish failed")
+	for _, tt := range []struct {
+		cancelAt EventType
+		want     error
+	}{
+		{MessageEnd, context.Canceled},
+		{TurnEnd, fault},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		p := &ai.FakeProvider{Responses: []ai.FakeResponse{textReply()}}
+		finish := func(context.Context, Turn) (TurnDecision, error) {
+			return TurnContinue, fault
+		}
+		_, err := RunLoop(ctx, LoopConfig{Provider: p, Hooks: Hooks{FinishTurn: finish}}, nil, func(e Event) {
+			if e.Type() == tt.cancelAt {
+				cancel()
+			}
+		})
+		cancel()
+		if !errors.Is(err, tt.want) || len(p.Calls) != 1 {
+			t.Fatalf("cancel at %s: requests %d, got %v, want %v", tt.cancelAt, len(p.Calls), err, tt.want)
+		}
+	}
+}
+
 func TestFinishTurnOnFailure(t *testing.T) {
 	fault := errors.New("fault")
 	truncated := ai.NewAssistantMessage(readCall("a"))
