@@ -51,8 +51,9 @@ type Session struct {
 	byID         map[string]int
 	leafID       string
 	path         string
-	create       bool
 	needsNewline bool
+	size         int64
+	tail         []byte
 }
 
 func randomID(size int) string {
@@ -69,13 +70,16 @@ func New(cwd string) *Session {
 }
 
 func Create(cwd, dir string) (*Session, error) {
-	dir, err := filepath.Abs(dir)
+	cwd, err := filepath.Abs(cwd)
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	s := New(cwd)
 	s.path = filepath.Join(dir, s.header.ID+".jsonl")
-	s.create = true
 	return s, nil
 }
 
@@ -120,14 +124,7 @@ func (s *Session) AppendMessage(m ai.Message) (string, error) {
 	if reason == ai.StopPending {
 		return "", errors.New("cannot append a pending assistant message")
 	}
-	e := Entry{ID: s.nextID(), ParentID: s.leafID, Timestamp: time.Now().UTC(), Data: MessageEntry{Message: m}}
-	if s.path != "" {
-		if err := s.write(e); err != nil {
-			return "", err
-		}
-	}
-	s.add(e)
-	return e.ID, nil
+	return appendEntry(s, MessageEntry{Message: m})
 }
 
 func (s *Session) Messages() []ai.Message {

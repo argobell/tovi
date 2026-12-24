@@ -90,7 +90,8 @@ func TestBranches(t *testing.T) {
 
 func TestReopenBranch(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sessions")
-	s, err := session.Create("/project", dir)
+	project := t.TempDir()
+	s, err := session.Create(project, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestReopenBranch(t *testing.T) {
 	root := appendMessage(t, s, user)
 	left := appendMessage(t, s, ai.NewAssistantMessage(ai.Text("A")))
 	before := readFile(t, path)
-	if h.Version != 1 || h.CWD != "/project" || len(h.ID) != 32 || len(root) != 8 || h.Timestamp.IsZero() {
+	if h.Version != 1 || h.CWD != project || len(h.ID) != 32 || len(root) != 8 || h.Timestamp.IsZero() {
 		t.Fatalf("header %+v, root %q", h, root)
 	}
 	lines := bytes.Split(before, []byte("\n"))
@@ -131,6 +132,9 @@ func TestRelativeSessionPath(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	t.Chdir(dir)
 	s := createSession(t, "sessions")
+	if !filepath.IsAbs(s.Header().CWD) {
+		t.Fatalf("relative working directory %q", s.Header().CWD)
+	}
 	path := filepath.Join("sessions", s.Header().ID+".jsonl")
 	t.Chdir(other)
 	appendMessage(t, s, ai.NewUserMessage(ai.Text("Hello")))
@@ -269,11 +273,18 @@ func TestInvalidSession(t *testing.T) {
 		{"", "line 1"},
 		{strings.Replace(data, `"version":1`, `"version":2`, 1), "line 1"},
 		{strings.Replace(data, `"parentId":null,`, "", 1), "line 2"},
+		{strings.Replace(data, `"parentId":null`, `"parentId":""`, 1), "line 2"},
 		{strings.Replace(data, `"parentId":null`, `"parentId":"missing"`, 1), "line 2"},
 		{strings.Replace(data, `"role":"user"`, `"role":"unknown"`, 1), "line 2"},
 		{strings.Replace(data, `"type":"message"`, `"type":"unknown"`, 1), "line 2"},
 		{data + lines[1] + "\n", "line 3"},
-		{data + "{", "line 3"},
+		{"{", "line 1"},
+		{data + "{\n", "line 3"},
+		{data + "{\n" + lines[1], "line 3"},
+		{data + "{bad", "line 3"},
+		{data + `{"type":"message"}`, "line 3"},
+		{data + `{"type":"message","id":"b","parentId":null,"timestamp":"2026-12-24T12:00:00Z"}`, "line 3"},
+		{data + `{"type":"message","id":"b","parentId":null,"timestamp":"2026-12-24T12:00:00Z","other":1}`, "line 3"},
 	} {
 		if err := os.WriteFile(path, []byte(tt.data), 0600); err != nil {
 			t.Fatal(err)
@@ -281,6 +292,49 @@ func TestInvalidSession(t *testing.T) {
 		if _, err := session.Open(path); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Fatalf("got %v, want %s for %s", err, tt.want, tt.data)
 		}
+	}
+}
+
+func TestInterruptedTail(t *testing.T) {
+	dir := t.TempDir()
+	s := createSession(t, dir)
+	path := filepath.Join(dir, s.Header().ID+".jsonl")
+	id := appendMessage(t, s, ai.NewUserMessage(ai.Text("Hello")))
+	prefix := readFile(t, path)
+	broken := append(bytes.Clone(prefix), `{"type":"message","id":"lost","message":{"role":"ass`...)
+	if err := os.WriteFile(path, broken, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s = openSession(t, path)
+	if s.LeafID() != id || !bytes.Equal(readFile(t, path), broken) {
+		t.Fatal("opening changed the file or selected an incomplete entry")
+	}
+	next := appendMessage(t, s, ai.NewAssistantMessage(ai.Text("Hi")))
+	saved := openSession(t, path)
+	if !bytes.HasPrefix(readFile(t, path), prefix) || saved.LeafID() != next || saved.Entries()[1].ParentID != id {
+		t.Fatal(saved.Entries())
+	}
+}
+
+func TestRepairedTail(t *testing.T) {
+	dir := t.TempDir()
+	s := createSession(t, dir)
+	path := filepath.Join(dir, s.Header().ID+".jsonl")
+	appendMessage(t, s, ai.NewUserMessage(ai.Text("Hello")))
+	prefix := readFile(t, path)
+	appendMessage(t, s, ai.NewAssistantMessage(ai.Text("Hi")))
+	complete := readFile(t, path)
+	broken := append(prefix, `{"message":"`...)
+	broken = append(broken, bytes.Repeat([]byte("x"), len(complete)-len(broken))...)
+	if err := os.WriteFile(path, broken, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s = openSession(t, path)
+	if err := os.WriteFile(path, complete, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendMessage(ai.NewAssistantMessage(ai.Text("again"))); err == nil || !bytes.Equal(readFile(t, path), complete) {
+		t.Fatal("stale session replaced a repaired entry")
 	}
 }
 
