@@ -41,7 +41,7 @@ func TestHelp(t *testing.T) {
 func TestVersion(t *testing.T) {
 	for _, flag := range []string{"--version", "-v"} {
 		code, out, errOut := runCLI(flag)
-		if code != 0 || out != "tovi 0.0.1-dev\n" || errOut != "" {
+		if code != 0 || out != "tovi 0.0.1\n" || errOut != "" {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", flag, code, out, errOut)
 		}
 	}
