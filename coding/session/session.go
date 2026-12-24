@@ -69,7 +69,11 @@ func New(cwd string) *Session {
 }
 
 func Create(cwd, dir string) (*Session, error) {
-	dir, err := filepath.Abs(dir)
+	cwd, err := filepath.Abs(cwd)
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}

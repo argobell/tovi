@@ -90,7 +90,8 @@ func TestBranches(t *testing.T) {
 
 func TestReopenBranch(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sessions")
-	s, err := session.Create("/project", dir)
+	project := t.TempDir()
+	s, err := session.Create(project, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestReopenBranch(t *testing.T) {
 	root := appendMessage(t, s, user)
 	left := appendMessage(t, s, ai.NewAssistantMessage(ai.Text("A")))
 	before := readFile(t, path)
-	if h.Version != 1 || h.CWD != "/project" || len(h.ID) != 32 || len(root) != 8 || h.Timestamp.IsZero() {
+	if h.Version != 1 || h.CWD != project || len(h.ID) != 32 || len(root) != 8 || h.Timestamp.IsZero() {
 		t.Fatalf("header %+v, root %q", h, root)
 	}
 	lines := bytes.Split(before, []byte("\n"))
@@ -131,6 +132,9 @@ func TestRelativeSessionPath(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	t.Chdir(dir)
 	s := createSession(t, "sessions")
+	if !filepath.IsAbs(s.Header().CWD) {
+		t.Fatalf("relative working directory %q", s.Header().CWD)
+	}
 	path := filepath.Join("sessions", s.Header().ID+".jsonl")
 	t.Chdir(other)
 	appendMessage(t, s, ai.NewUserMessage(ai.Text("Hello")))
