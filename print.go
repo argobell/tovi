@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
+	"github.com/argobell/tovi/coding"
 	"github.com/argobell/tovi/coding/tools"
 )
 
@@ -30,42 +32,45 @@ func readInput(ctx context.Context, in io.Reader) (string, error) {
 	}
 }
 
-func printConfig(model ai.Model, selected []agent.Tool) (agent.Config, error) {
+func printConfig(model ai.Model, selected []agent.Tool) (coding.Config, error) {
 	providers := map[string]func() (ai.OpenAIConfig, error){
 		"openai":   ai.OpenAIConfigFromEnv,
 		"deepseek": ai.DeepSeekConfigFromEnv,
 	}
 	fromEnv := providers[model.Provider]
 	if fromEnv == nil {
-		return agent.Config{}, fmt.Errorf("unknown provider %q\nAvailable providers: openai, deepseek.", model.Provider)
+		return coding.Config{}, fmt.Errorf("unknown provider %q\nAvailable providers: openai, deepseek.", model.Provider)
 	}
 	if strings.TrimSpace(model.ID) == "" {
-		return agent.Config{}, errors.New("no model specified\nSet TOVI_MODEL or use --model <id>.")
+		return coding.Config{}, errors.New("no model specified\nSet TOVI_MODEL or use --model <id>.")
 	}
 	config, err := fromEnv()
 	if err != nil {
-		return agent.Config{}, err
+		return coding.Config{}, err
 	}
-	return agent.Config{
+	return coding.Config{
 		Provider: ai.NewOpenAI(config, nil),
 		Model:    model,
 		Tools:    selected,
-		System:   "You are Tovi, a concise coding agent. Use available tools when needed. Summarize the result in your final reply.",
 	}, nil
 }
 
 func selectTools(names []string, disabled bool) ([]agent.Tool, error) {
 	switch {
 	case disabled:
-		return nil, nil
+		return []agent.Tool{}, nil
 	case names == nil:
-		return tools.Default(""), nil
+		return nil, nil
 	case len(names) == 0:
 		return nil, errors.New("--tools requires at least one tool")
 	}
-	available := tools.Default("")
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	available := tools.Default(cwd)
 	if runtime.GOOS == "windows" {
-		available = append(available, tools.PowerShell(""))
+		available = append(available, tools.PowerShell(cwd))
 	}
 	choices := make([]string, len(available))
 	for i, tool := range available {
@@ -87,8 +92,12 @@ func selectTools(names []string, disabled bool) ([]agent.Tool, error) {
 	return selected, nil
 }
 
-func runPrint(ctx context.Context, config agent.Config, prompt string, out io.Writer) error {
-	reply, err := agent.New(config).Prompt(ctx, ai.Text(prompt))
+func runPrint(ctx context.Context, config coding.Config, prompt string, out io.Writer) error {
+	s, err := coding.NewAgentSession(config)
+	if err != nil {
+		return err
+	}
+	reply, err := s.Prompt(ctx, ai.Text(prompt))
 	if err != nil {
 		return err
 	}

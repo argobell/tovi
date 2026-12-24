@@ -17,9 +17,8 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
-	"github.com/argobell/tovi/coding/tools"
+	"github.com/argobell/tovi/coding"
 )
 
 func TestPrintFinalReply(t *testing.T) {
@@ -35,7 +34,7 @@ func TestPrintFinalReply(t *testing.T) {
 		}},
 		{Events: []ai.StreamEvent{ai.ThinkingDelta{Delta: "hidden"}, ai.TextDelta{Delta: "**done**\n"}, ai.Done{}}},
 	}}
-	config := agent.Config{Provider: provider, Tools: []agent.Tool{tools.Read(dir)}}
+	config := coding.Config{Provider: provider, Model: ai.Model{ID: "demo"}, CWD: dir}
 	var out bytes.Buffer
 	if err := runPrint(t.Context(), config, "Read input", &out); err != nil {
 		t.Fatal(err)
@@ -70,7 +69,7 @@ func TestPrintCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var out bytes.Buffer
-	err := runPrint(ctx, agent.Config{Provider: &ai.FakeProvider{}}, "hello", &out)
+	err := runPrint(ctx, coding.Config{Provider: &ai.FakeProvider{}, Model: ai.Model{ID: "demo"}}, "hello", &out)
 	if !errors.Is(err, context.Canceled) || out.Len() != 0 {
 		t.Fatalf("error %v, output %q", err, out.String())
 	}
