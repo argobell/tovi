@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make check
+      - run: make dist
+      - run: |
+          test "$(./bin/dist/tovi-linux-amd64 --version)" = "tovi ${GITHUB_REF_NAME#v}"
+      - run: |
+          gh release create "$GITHUB_REF_NAME" bin/dist/tovi-* \
+            --verify-tag \
+            --title "Tovi $GITHUB_REF_NAME" \
+            --notes-file RELEASE.md
+        env:
+          GH_TOKEN: ${{ github.token }}
