@@ -72,3 +72,23 @@ func TestFileFields(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestResourceOrder(t *testing.T) {
+	dir := t.TempDir()
+	const body = "---\nname: z\ndescription: test\n---\n"
+	first := write(t, dir, "skills/a/SKILL.md", body+"first")
+	write(t, dir, "skills/b/SKILL.md", header+"second")
+	duplicate := write(t, dir, "skills/c/SKILL.md", body+"duplicate")
+	write(t, dir, "prompts/x.md", "x")
+	write(t, dir, "prompts/x-1.md", "x-1")
+	r := Load(Config{CWD: dir, SkillsDir: "skills", PromptsDir: "prompts"})
+	if got := r.Skills(); len(got) != 2 || got[0].Name != "b" || got[1].Path != first {
+		t.Fatal(got)
+	}
+	if got := r.Templates(); len(got) != 2 || got[0].Name != "x" || got[1].Name != "x-1" {
+		t.Fatal(got)
+	}
+	if got := r.Diagnostics(); len(got) != 1 || got[0].Path != duplicate || !strings.Contains(got[0].Message, first) {
+		t.Fatal(got)
+	}
+}

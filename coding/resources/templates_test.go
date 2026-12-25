@@ -12,11 +12,11 @@ func TestLoadTemplates(t *testing.T) {
 	write(t, dir, "nested/more.md", "more")
 	write(t, dir, "ignored.txt", "skip")
 	bad := write(t, dir, "bad.md", "---\ninvalid: [\n---\ntext")
-	templates, d := LoadTemplates(dir)
-	if len(templates) != 2 || templates["check"].Content != "Check $1" || templates["other"].Content != "body" || len(d) != 1 || d[0].Path != bad {
+	templates, d := loadTemplates(dir)
+	if len(templates) != 2 || templates[0].Content != "Check $1" || templates[1].Content != "body" || len(d) != 1 || d[0].Path != bad {
 		t.Fatal(templates, d)
 	}
-	if _, d := LoadTemplates(dir + "/missing"); len(d) != 0 {
+	if _, d := loadTemplates(dir + "/missing"); len(d) != 0 {
 		t.Fatal(d)
 	}
 }
@@ -49,7 +49,7 @@ func TestExpandTemplate(t *testing.T) {
 		{"unused", "/tmp/path", "/tmp/path"},
 		{"unused", "hello", "hello"},
 	} {
-		if got := ExpandTemplate(tc.in, map[string]PromptTemplate{"check": {Content: tc.body}}); got != tc.want {
+		if got := expandTemplate(tc.in, []PromptTemplate{{Name: "check", Content: tc.body}}); got != tc.want {
 			t.Errorf("%+v: %q", tc, got)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -30,8 +31,8 @@ func templateDescription(body string) string {
 	return ""
 }
 
-func LoadTemplates(dir string) (map[string]PromptTemplate, []Diagnostic) {
-	templates := make(map[string]PromptTemplate)
+func loadTemplates(dir string) ([]PromptTemplate, []Diagnostic) {
+	var templates []PromptTemplate
 	if dir == "" {
 		return templates, nil
 	}
@@ -74,8 +75,9 @@ func LoadTemplates(dir string) (map[string]PromptTemplate, []Diagnostic) {
 		template.Name = name
 		template.Path = path
 		template.Content = body
-		templates[name] = template
+		templates = append(templates, template)
 	}
+	slices.SortFunc(templates, func(a, b PromptTemplate) int { return strings.Compare(a.Name, b.Name) })
 	return templates, diagnostics
 }
 
@@ -123,7 +125,7 @@ var placeholder = regexp.MustCompile(
 		`|\$\{@:\d+(?::\d+)?\}`,
 )
 
-func ExpandTemplate(text string, templates map[string]PromptTemplate) string {
+func expandTemplate(text string, templates []PromptTemplate) string {
 	command, ok := strings.CutPrefix(text, "/")
 	if !ok {
 		return text
@@ -132,13 +134,13 @@ func ExpandTemplate(text string, templates map[string]PromptTemplate) string {
 	if end < 0 {
 		end = len(command)
 	}
-	template, ok := templates[command[:end]]
-	if !ok {
+	i := slices.IndexFunc(templates, func(t PromptTemplate) bool { return t.Name == command[:end] })
+	if i < 0 {
 		return text
 	}
 	args := parseArgs(command[end:])
 	all := strings.Join(args, " ")
-	return placeholder.ReplaceAllStringFunc(template.Content, func(token string) string {
+	return placeholder.ReplaceAllStringFunc(templates[i].Content, func(token string) string {
 		key := token[1:]
 		fallback := ""
 		if key[0] == '{' {

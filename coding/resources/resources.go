@@ -1,7 +1,6 @@
 package resources
 
 import (
-	"maps"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -19,8 +18,8 @@ type Diagnostic struct {
 }
 
 type Resources struct {
-	skills      map[string]Skill
-	templates   map[string]PromptTemplate
+	skills      []Skill
+	templates   []PromptTemplate
 	mu          sync.Mutex
 	diagnostics []Diagnostic
 }
@@ -32,22 +31,14 @@ func Load(config Config) *Resources {
 		}
 		return filepath.Join(config.CWD, dir)
 	}
-	skills, sd := LoadSkills(resolve(config.SkillsDir))
-	templates, td := LoadTemplates(resolve(config.PromptsDir))
+	skills, sd := loadSkills(resolve(config.SkillsDir))
+	templates, td := loadTemplates(resolve(config.PromptsDir))
 	return &Resources{skills: skills, templates: templates, diagnostics: append(sd, td...)}
 }
 
-func byName[T any](entries map[string]T) []T {
-	out := make([]T, 0, len(entries))
-	for _, name := range slices.Sorted(maps.Keys(entries)) {
-		out = append(out, entries[name])
-	}
-	return out
-}
+func (r *Resources) Skills() []Skill { return slices.Clone(r.skills) }
 
-func (r *Resources) Skills() []Skill { return byName(r.skills) }
-
-func (r *Resources) Templates() []PromptTemplate { return byName(r.templates) }
+func (r *Resources) Templates() []PromptTemplate { return slices.Clone(r.templates) }
 
 func (r *Resources) Diagnostics() []Diagnostic {
 	r.mu.Lock()
@@ -56,11 +47,11 @@ func (r *Resources) Diagnostics() []Diagnostic {
 }
 
 func (r *Resources) Expand(text string) string {
-	text, d := ExpandSkill(text, r.skills)
+	text, d := expandSkill(text, r.skills)
 	if d != nil {
 		r.mu.Lock()
 		r.diagnostics = append(r.diagnostics, *d)
 		r.mu.Unlock()
 	}
-	return ExpandTemplate(text, r.templates)
+	return expandTemplate(text, r.templates)
 }

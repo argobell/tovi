@@ -27,8 +27,8 @@ func TestLoadSkills(t *testing.T) {
 	bad := write(t, dir, "bad/SKILL.md", "no metadata")
 	write(t, dir, "extra.md", "---\nname: check\ndescription: >\n  Check tests\n---\nbody")
 	write(t, dir, "README.md", "not a skill")
-	skills, d := LoadSkills(dir)
-	if len(skills) != 2 || skills["review"].Description != "Review code" || !skills["review"].DisableModelInvocation || skills["check"].Description != "Check tests\n" || len(d) != 1 || d[0].Path != bad || d[0].Message == "" {
+	skills, d := loadSkills(dir)
+	if len(skills) != 2 || skills[1].Description != "Review code" || !skills[1].DisableModelInvocation || skills[0].Description != "Check tests\n" || len(d) != 1 || d[0].Path != bad || d[0].Message == "" {
 		t.Fatal(skills, d)
 	}
 }
@@ -36,19 +36,19 @@ func TestLoadSkills(t *testing.T) {
 func TestExpandSkill(t *testing.T) {
 	dir := t.TempDir()
 	path := write(t, dir, "review/SKILL.md", header+"old")
-	skills, _ := LoadSkills(dir)
+	skills, _ := loadSkills(dir)
 	write(t, dir, "review/SKILL.md", header+"new\n")
 	input := "/skill:review first\nsecond"
 	want := "<skill name=\"review\" location=\"" + path + "\">\nReferences are relative to " + filepath.Dir(path) + ".\n\nnew\n</skill>\n\nfirst\nsecond"
 	for in, out := range map[string]string{input: want, "/skill:none": "/skill:none", "hello": "hello", "/skill:": "/skill:"} {
-		if got, d := ExpandSkill(in, skills); got != out || d != nil {
+		if got, d := expandSkill(in, skills); got != out || d != nil {
 			t.Errorf("%q: %q %v", in, got, d)
 		}
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if got, d := ExpandSkill(input, skills); got != input || d == nil || d.Path != path {
+	if got, d := expandSkill(input, skills); got != input || d == nil || d.Path != path {
 		t.Fatal(got, d)
 	}
 }

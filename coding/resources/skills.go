@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -17,8 +18,8 @@ type Skill struct {
 
 var skillName = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
 
-func LoadSkills(dir string) (map[string]Skill, []Diagnostic) {
-	skills := make(map[string]Skill)
+func loadSkills(dir string) ([]Skill, []Diagnostic) {
+	var skills []Skill
 	var diagnostics []Diagnostic
 	if dir == "" {
 		return skills, nil
@@ -29,6 +30,7 @@ func LoadSkills(dir string) (map[string]Skill, []Diagnostic) {
 		warn(dir, err.Error())
 		return skills, diagnostics
 	}
+	seen := make(map[string]string)
 	load := func(path string) {
 		var skill Skill
 		_, err := readMarkdown(path, &skill)
@@ -53,11 +55,12 @@ func LoadSkills(dir string) (map[string]Skill, []Diagnostic) {
 		if len([]rune(skill.Description)) > 1024 {
 			warn(path, "description exceeds 1024 characters")
 		}
-		if prev, ok := skills[name]; ok {
-			warn(path, "duplicate skill already loaded from "+prev.Path)
+		if prev, ok := seen[name]; ok {
+			warn(path, "duplicate skill already loaded from "+prev)
 			return
 		}
-		skills[name] = skill
+		seen[name] = path
+		skills = append(skills, skill)
 	}
 	var visit func(string)
 	visit = func(dir string) {
@@ -88,19 +91,21 @@ func LoadSkills(dir string) (map[string]Skill, []Diagnostic) {
 		}
 	}
 	visit(root)
+	slices.SortFunc(skills, func(a, b Skill) int { return strings.Compare(a.Name, b.Name) })
 	return skills, diagnostics
 }
 
-func ExpandSkill(text string, skills map[string]Skill) (string, *Diagnostic) {
+func expandSkill(text string, skills []Skill) (string, *Diagnostic) {
 	command, ok := strings.CutPrefix(text, "/skill:")
 	if !ok {
 		return text, nil
 	}
 	name, args, _ := strings.Cut(command, " ")
-	skill, ok := skills[name]
-	if !ok {
+	i := slices.IndexFunc(skills, func(s Skill) bool { return s.Name == name })
+	if i < 0 {
 		return text, nil
 	}
+	skill := skills[i]
 	body, err := readMarkdown(skill.Path, &Skill{})
 	if err != nil {
 		return text, &Diagnostic{Path: skill.Path, Message: err.Error()}
