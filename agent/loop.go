@@ -16,7 +16,29 @@ type Config struct {
 	Model    ai.Model
 	System   string
 	Tools    []Tool
+	Hooks    Hooks
 }
+
+type Hooks struct {
+	BeforeToolCall func(context.Context, ai.ToolCall) error
+	AfterToolCall  func(context.Context, ai.ToolCall, ToolResult) (ToolResult, error)
+	FinishTurn     func(context.Context, Turn) (TurnDecision, error)
+}
+
+type Turn struct {
+	Message     ai.AssistantMessage
+	ToolResults []ai.ToolResultMessage
+	Messages    []ai.Message
+	NewMessages []ai.Message
+}
+
+type TurnDecision uint8
+
+const (
+	TurnDefault TurnDecision = iota
+	TurnStop
+	TurnContinue
+)
 
 type LoopConfig struct {
 	Config
@@ -85,21 +107,30 @@ func RunLoop(ctx context.Context, config LoopConfig, prompts []ai.Message, emit 
 		req.Messages = append(req.Messages, reply)
 		var results []ai.ToolResultMessage
 		if err == nil {
-			results, err = executeToolCalls(ctx, reply, tools, emit)
+			results, err = executeToolCalls(ctx, reply, tools, config.Hooks, emit)
 			for _, result := range results {
 				req.Messages = append(req.Messages, result)
 			}
 		}
+		messages := req.Messages[len(config.Messages):]
+		var decision TurnDecision
+		var hookErr error
+		if finish := config.Hooks.FinishTurn; finish != nil {
+			err = cmp.Or(err, ctx.Err())
+			decision, hookErr = finish(ctx, Turn{
+				Message: reply, ToolResults: results,
+				Messages: req.Messages, NewMessages: messages,
+			})
+		}
 		emit(TurnEndEvent{Message: reply, ToolResults: results})
-		err = cmp.Or(err, ctx.Err())
-		if err == nil && reply.StopReason != ai.StopLength {
+		err = cmp.Or(err, hookErr, ctx.Err())
+		if err == nil && reply.StopReason != ai.StopLength && decision != TurnStop {
 			next = config.nextMessage(len(results) == 0)
-			if next != nil || len(results) > 0 {
+			if next != nil || len(results) > 0 || decision == TurnContinue {
 				emit(TurnStartEvent{})
 				continue
 			}
 		}
-		messages := req.Messages[len(config.Messages):]
 		emit(AgentEndEvent{Messages: messages})
 		return messages, err
 	}
@@ -148,7 +179,7 @@ func streamAssistantResponse(ctx context.Context, provider ai.Provider, req ai.R
 	return reply, err
 }
 
-func executeToolCalls(ctx context.Context, reply ai.AssistantMessage, tools map[string]Tool, emit func(Event)) ([]ai.ToolResultMessage, error) {
+func executeToolCalls(ctx context.Context, reply ai.AssistantMessage, tools map[string]Tool, hooks Hooks, emit func(Event)) ([]ai.ToolResultMessage, error) {
 	var results []ai.ToolResultMessage
 	var err error
 	for _, call := range reply.ToolCalls() {
@@ -161,7 +192,7 @@ func executeToolCalls(ctx context.Context, reply ai.AssistantMessage, tools map[
 			result = toolFailure("Tool call skipped: " + err.Error())
 		default:
 			emit(ToolExecutionStartEvent{ToolCallID: call.ID, ToolName: call.Name, Args: call.Arguments})
-			result, err = executeToolCall(ctx, call, tools[call.Name], emit)
+			result, err = executeToolCall(ctx, call, tools[call.Name], hooks, emit)
 			if err != nil {
 				result = toolFailure(err.Error())
 			}
@@ -175,19 +206,35 @@ func executeToolCalls(ctx context.Context, reply ai.AssistantMessage, tools map[
 	return results, err
 }
 
-func executeToolCall(ctx context.Context, call ai.ToolCall, tool Tool, emit func(Event)) (ToolResult, error) {
+func executeToolCall(ctx context.Context, call ai.ToolCall, tool Tool, hooks Hooks, emit func(Event)) (ToolResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ToolResult{}, err
 	}
 	if tool == nil {
 		return toolFailure("Unknown tool: " + call.Name), nil
 	}
-	return tool.Execute(ctx, call, func(update ToolResult) {
+	if hooks.BeforeToolCall != nil {
+		if err := hooks.BeforeToolCall(ctx, call); err != nil {
+			return toolFailure(err.Error()), nil
+		}
+		if err := ctx.Err(); err != nil {
+			return ToolResult{}, err
+		}
+	}
+	result, err := tool.Execute(ctx, call, func(update ToolResult) {
 		emit(ToolExecutionUpdateEvent{
 			ToolCallID: call.ID, ToolName: call.Name,
 			Args: call.Arguments, PartialResult: update,
 		})
 	})
+	if err != nil || hooks.AfterToolCall == nil {
+		return result, err
+	}
+	result, err = hooks.AfterToolCall(ctx, call, result)
+	if err != nil {
+		return toolFailure(err.Error()), nil
+	}
+	return result, nil
 }
 
 func toolFailure(text string) ToolResult {

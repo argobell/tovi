@@ -161,6 +161,37 @@ func TestPersistAndResume(t *testing.T) {
 	}
 }
 
+func TestSessionHooks(t *testing.T) {
+	history, path := fileSession(t)
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{callTool("read", `{"path":"missing"}`), answer("done")}}
+	hooks := agent.Hooks{
+		AfterToolCall: func(context.Context, ai.ToolCall, agent.ToolResult) (agent.ToolResult, error) {
+			return agent.ToolResult{Content: []ai.ToolResultContent{ai.Text("cached")}}, nil
+		},
+		FinishTurn: func(ctx context.Context, turn agent.Turn) (agent.TurnDecision, error) {
+			if !reflect.DeepEqual(history.Messages(), turn.Messages) {
+				t.Fatal("turn finished before persistence")
+			}
+			return agent.TurnStop, nil
+		},
+	}
+	s := newSession(t, coding.Config{Provider: p, Session: history, Hooks: hooks})
+	if _, err := s.Prompt(t.Context(), ai.Text("read")); err != nil || len(p.Calls) != 1 {
+		t.Fatalf("requests %d, err %v", len(p.Calls), err)
+	}
+	saved, err := session.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = newSession(t, coding.Config{Provider: p, Session: saved})
+	if _, err := s.Continue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if result := p.Calls[1].Messages[2].(ai.ToolResultMessage); result.Text() != "cached" || result.IsError {
+		t.Fatal(result)
+	}
+}
+
 func TestResumeWorkingDirectory(t *testing.T) {
 	project, other, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Chdir(project)
