@@ -2,9 +2,11 @@ package coding_test
 
 import (
 	"errors"
+	"html"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/argobell/tovi/agent"
@@ -67,6 +69,32 @@ func TestSessionResources(t *testing.T) {
 	for i, msg := range users {
 		if !reflect.DeepEqual(msg, p.Calls[i].Messages[2*i]) {
 			t.Fatal(msg, p.Calls[i])
+		}
+	}
+}
+
+func TestSessionSystemPrompt(t *testing.T) {
+	dir := t.TempDir()
+	path := resourceFile(t, dir, "skills/review/SKILL.md", "---\ndescription: Review code\n---\nRead the diff.")
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{callTool("read", `{"path":"."}`), answer("ok")}}
+	s := newSession(t, coding.Config{
+		CWD: dir, Provider: p, SkillsDir: "skills",
+		ProjectInstructions: []coding.ProjectInstruction{{Path: "AGENTS.md", Content: "Keep changes small."}},
+	})
+	if _, err := s.Prompt(t.Context(), ai.Text("hello")); err != nil {
+		t.Fatal(err)
+	}
+	system := p.Calls[0].System
+	if len(p.Calls) != 2 || p.Calls[1].System != system || strings.Contains(system, "Read the diff.") {
+		t.Fatalf("requests %d, system %q", len(p.Calls), system)
+	}
+	for _, want := range []string{
+		"You are Tovi", "- read: Read files and list directories", "Use read to inspect files and directories.",
+		"Keep changes small.", "<name>review</name>", "<description>Review code</description>",
+		"<location>" + html.EscapeString(path) + "</location>", "<cwd>\n" + html.EscapeString(filepath.ToSlash(dir)) + "\n</cwd>",
+	} {
+		if !strings.Contains(system, want) {
+			t.Fatalf("system prompt missing %q: %s", want, system)
 		}
 	}
 }

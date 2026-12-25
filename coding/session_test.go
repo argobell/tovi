@@ -76,7 +76,7 @@ func TestConfig(t *testing.T) {
 		for _, tool := range req.Tools {
 			names = append(names, tool.Name)
 		}
-		if !slices.Equal(names, tt.want) || req.System != "custom" || req.Model.ID != "demo" {
+		if !slices.Equal(names, tt.want) || !strings.HasPrefix(req.System, "custom\n\n<cwd>") || req.Model.ID != "demo" {
 			t.Fatalf("tools %v, system %q, model %q", names, req.System, req.Model.ID)
 		}
 	}
