@@ -127,8 +127,8 @@ func (s *AgentSession) expand(content []ai.UserContent) []ai.UserContent {
 	if !ok || first.TextSignature != "" || !strings.HasPrefix(first.Text, "/") {
 		return content
 	}
-	text := s.resources.Expand(first.Text)
-	if text == first.Text {
+	text, err := s.resources.Expand(first.Text)
+	if err != nil || text == first.Text {
 		return content
 	}
 	out := slices.Clone(content)

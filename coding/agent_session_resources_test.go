@@ -94,6 +94,29 @@ func TestTextPointerExpansion(t *testing.T) {
 	}
 }
 
+func TestSkillExpansionFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := resourceFile(t, dir, "skills/review/SKILL.md", "---\ndescription: Review\n---\nCheck tests.")
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("ok"), answer("ok")}}
+	s := newSession(t, coding.Config{CWD: dir, Provider: p, SkillsDir: "skills"})
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	const command = "/skill:review tests"
+	s.FollowUp(ai.Text(command))
+	if _, err := s.Prompt(t.Context(), ai.Text(command)); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Diagnostics()) != 0 || len(p.Calls) != 2 {
+		t.Fatalf("diagnostics %v, calls %d", s.Diagnostics(), len(p.Calls))
+	}
+	for _, req := range p.Calls {
+		if got := req.Messages[len(req.Messages)-1].Text(); got != command {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestQueuedResources(t *testing.T) {
 	dir := t.TempDir()
 	const name = "skills/review/SKILL.md"

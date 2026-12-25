@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,14 +42,15 @@ func TestExpandSkill(t *testing.T) {
 	input := "/skill:review first\nsecond"
 	want := "<skill name=\"review\" location=\"" + path + "\">\nReferences are relative to " + filepath.Dir(path) + ".\n\nnew\n</skill>\n\nfirst\nsecond"
 	for in, out := range map[string]string{input: want, "/skill:none": "/skill:none", "hello": "hello", "/skill:": "/skill:"} {
-		if got, d := expandSkill(in, skills); got != out || d != nil {
-			t.Errorf("%q: %q %v", in, got, d)
+		if got, err := expandSkill(in, skills); got != out || err != nil {
+			t.Errorf("%q: %q %v", in, got, err)
 		}
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if got, d := expandSkill(input, skills); got != input || d == nil || d.Path != path {
-		t.Fatal(got, d)
+	var fileErr *os.PathError
+	if got, err := expandSkill(input, skills); got != input || !errors.As(err, &fileErr) || fileErr.Path != path {
+		t.Fatal(got, err)
 	}
 }

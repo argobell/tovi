@@ -95,7 +95,7 @@ func loadSkills(dir string) ([]Skill, []Diagnostic) {
 	return skills, diagnostics
 }
 
-func expandSkill(text string, skills []Skill) (string, *Diagnostic) {
+func expandSkill(text string, skills []Skill) (string, error) {
 	command, ok := strings.CutPrefix(text, "/skill:")
 	if !ok {
 		return text, nil
@@ -108,7 +108,7 @@ func expandSkill(text string, skills []Skill) (string, *Diagnostic) {
 	skill := skills[i]
 	body, err := readMarkdown(skill.Path, &Skill{})
 	if err != nil {
-		return text, &Diagnostic{Path: skill.Path, Message: err.Error()}
+		return text, fmt.Errorf("expand skill %q: %w", name, err)
 	}
 	block := fmt.Sprintf("<skill name=\"%s\" location=\"%s\">\nReferences are relative to %s.\n\n%s\n</skill>", skill.Name, skill.Path, filepath.Dir(skill.Path), strings.TrimSpace(body))
 	if args = strings.TrimSpace(args); args != "" {
