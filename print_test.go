@@ -81,6 +81,7 @@ func TestPrintCLI(t *testing.T) {
 		args, tools                     []string
 	}{
 		{"pipe", "hello\n", "hello", "default", "openai", []string{}, []string{"read", "write", "edit", "bash"}},
+		{"literal skill", "/skill:review\n", "/skill:review", "default", "openai", []string{}, []string{"read", "write", "edit", "bash"}},
 		{"redirect", "", "hello", "default", "openai", []string{"hello", "--no-tools"}, nil},
 		{"combined", "  code\n", "  code\n\nreview", "custom", "deepseek", []string{"-p", "review", "--provider", "deepseek", "--model", "custom", "-t", "read,edit"}, []string{"read", "edit"}},
 	} {
