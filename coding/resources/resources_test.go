@@ -58,3 +58,17 @@ func TestConcurrentDiagnostics(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestFileFields(t *testing.T) {
+	dir := t.TempDir()
+	const fields = "---\nname: override\npath: wrong\ncontent: wrong\ndescription: Check\n---\nbody"
+	skill := write(t, dir, "skills/example/SKILL.md", fields)
+	template := write(t, dir, "prompts/check.md", fields)
+	r := Load(Config{CWD: dir, SkillsDir: "skills", PromptsDir: "prompts"})
+	if got := r.Skills(); len(got) != 1 || got[0].Name != "override" || got[0].Path != skill {
+		t.Fatal(got)
+	}
+	if got := r.Templates(); len(got) != 1 || got[0].Name != "check" || got[0].Path != template || got[0].Content != "body" {
+		t.Fatal(got)
+	}
+}

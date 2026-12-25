@@ -10,14 +10,9 @@ import (
 )
 
 type PromptTemplate struct {
-	Name         string
-	Path         string
-	Description  string
-	ArgumentHint string
-	Content      string
-}
-
-type templateMetadata struct {
+	Name         string `yaml:"-"`
+	Path         string `yaml:"-"`
+	Content      string `yaml:"-"`
 	Description  string `yaml:"description"`
 	ArgumentHint string `yaml:"argument-hint"`
 }
@@ -42,7 +37,7 @@ func LoadTemplates(dir string) (map[string]PromptTemplate, []Diagnostic) {
 	}
 	root, err := filepath.Abs(dir)
 	if err != nil {
-		return templates, []Diagnostic{{dir, err.Error()}}
+		return templates, []Diagnostic{{Path: dir, Message: err.Error()}}
 	}
 	var diagnostics []Diagnostic
 	entries, err := os.ReadDir(root)
@@ -50,7 +45,7 @@ func LoadTemplates(dir string) (map[string]PromptTemplate, []Diagnostic) {
 		return templates, nil
 	}
 	if err != nil {
-		return templates, []Diagnostic{{dir, err.Error()}}
+		return templates, []Diagnostic{{Path: dir, Message: err.Error()}}
 	}
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), ".md")
@@ -67,16 +62,19 @@ func LoadTemplates(dir string) (map[string]PromptTemplate, []Diagnostic) {
 				continue
 			}
 		}
-		var meta templateMetadata
-		body, err := readMarkdown(path, &meta)
+		var template PromptTemplate
+		body, err := readMarkdown(path, &template)
 		if err != nil {
-			diagnostics = append(diagnostics, Diagnostic{path, err.Error()})
+			diagnostics = append(diagnostics, Diagnostic{Path: path, Message: err.Error()})
 			continue
 		}
-		if meta.Description == "" {
-			meta.Description = templateDescription(body)
+		if template.Description == "" {
+			template.Description = templateDescription(body)
 		}
-		templates[name] = PromptTemplate{Name: name, Path: path, Description: meta.Description, ArgumentHint: meta.ArgumentHint, Content: body}
+		template.Name = name
+		template.Path = path
+		template.Content = body
+		templates[name] = template
 	}
 	return templates, diagnostics
 }
