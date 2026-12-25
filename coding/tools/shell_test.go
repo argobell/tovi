@@ -21,9 +21,9 @@ func TestBash(t *testing.T) {
 	put(t, dir, "f", "hello")
 	tool := Bash(dir)
 	var stream strings.Builder
-	call := ai.ToolCall{Name: "bash", Arguments: jsontext.Value(`{"command":"cat f; printf '世界' >&2; exit 7"}`)}
+	call := ai.ToolCall{Name: "bash", Arguments: jsontext.Value(`{"command":"cat f; printf '☀☂' >&2; exit 7"}`)}
 	result, err := tool.Execute(t.Context(), call, func(r agent.ToolResult) { stream.WriteString(r.Text()) })
-	if err != nil || !result.IsError || !strings.Contains(result.Text(), "hello世界") || stream.String() != "hello世界" || !strings.Contains(string(result.Details), `"exitCode":7`) {
+	if err != nil || !result.IsError || !strings.Contains(result.Text(), "hello☀☂") || stream.String() != "hello☀☂" || !strings.Contains(string(result.Details), `"exitCode":7`) {
 		t.Fatalf("bash: %+v %q %v", result, stream.String(), err)
 	}
 	for _, args := range []string{`{}`, `{"command":"echo wrong","timeout":0}`, `{"command":"echo wrong","timeout":-1}`} {
@@ -36,12 +36,12 @@ func TestBash(t *testing.T) {
 func TestShellUpdates(t *testing.T) {
 	var stream strings.Builder
 	out := outputAccumulator{onUpdate: func(r agent.ToolResult) { stream.WriteString(r.Text()) }}
-	for _, b := range []byte("中文") {
+	for _, b := range []byte("✓€") {
 		if _, err := out.Write([]byte{b}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if stream.String() != "中文" || out.truncateTail() != stream.String() {
+	if stream.String() != "✓€" || out.truncateTail() != stream.String() {
 		t.Fatalf("stream: %q, tail: %q", stream.String(), out.truncateTail())
 	}
 }
@@ -125,14 +125,14 @@ func TestShellTruncation(t *testing.T) {
 
 func TestPowerShell(t *testing.T) {
 	tool := PowerShell(t.TempDir())
-	got := run(t, tool, `{"command":"Write-Output '你好'"}`)
+	got := run(t, tool, `{"command":"Write-Output 'café'"}`)
 	if runtime.GOOS != "windows" {
 		if !got.IsError || !strings.Contains(got.Text(), "Windows") {
 			t.Fatalf("unexpected platform support: %s", got.Text())
 		}
 		return
 	}
-	if got.IsError || strings.TrimSpace(got.Text()) != "你好" {
+	if got.IsError || strings.TrimSpace(got.Text()) != "café" {
 		t.Fatalf("powershell: %s", got.Text())
 	}
 	if got := run(t, tool, `{"command":"exit 4"}`); !got.IsError || !strings.Contains(string(got.Details), `"exitCode":4`) {

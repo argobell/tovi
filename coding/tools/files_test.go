@@ -16,7 +16,7 @@ import (
 func TestRead(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, ".a", "")
-	put(t, dir, "b", "hello\n你好\nworld")
+	put(t, dir, "b", "hello\ncafé\nworld")
 	if err := os.Mkdir(filepath.Join(dir, "c"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -26,8 +26,8 @@ func TestRead(t *testing.T) {
 		{`{"path":"."}`, ".a\nb\nc/"},
 		{`{"path":".","offset":2,"limit":1}`, "b"},
 		{`{"path":".a"}`, ""},
-		{`{"path":"b"}`, "hello\n你好\nworld"},
-		{`{"path":"b","offset":2,"limit":1}`, "你好"},
+		{`{"path":"b"}`, "hello\ncafé\nworld"},
+		{`{"path":"b","offset":2,"limit":1}`, "café"},
 		{`{"path":"b","offset":3}`, "world"},
 		{`{"path":"c/crlf","limit":1}`, "one"},
 	} {
@@ -41,7 +41,7 @@ func TestRead(t *testing.T) {
 func TestReadLimits(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, "lines", strings.Repeat("a\n", 2000)+"last")
-	put(t, dir, "bytes", "first\n"+strings.Repeat("中", 18000))
+	put(t, dir, "bytes", "first\n"+strings.Repeat("€", 18000))
 	for _, tt := range []struct{ name, hint string }{{"lines", "offset=2001"}, {"bytes", "offset=2"}} {
 		got := run(t, Read(dir), `{"path":"`+tt.name+`"}`)
 		if got.IsError || !strings.Contains(got.Text(), tt.hint) || strings.Contains(got.Text(), "last") {
@@ -84,7 +84,7 @@ func TestReadImageInLoop(t *testing.T) {
 
 func TestWrite(t *testing.T) {
 	dir := t.TempDir()
-	for _, value := range []string{"你好", "new", ""} {
+	for _, value := range []string{"café", "new", ""} {
 		got := run(t, Write(dir), `{"path":"sub/file","content":"`+value+`"}`)
 		if got.IsError || contents(t, dir, "sub/file") != value {
 			t.Fatalf("write %q: %s", value, got.Text())

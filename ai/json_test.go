@@ -26,7 +26,7 @@ func checkJSON(t *testing.T, v any, want string) {
 
 func TestMessageJSON(t *testing.T) {
 	for _, wire := range []string{
-		`{"role":"user","content":[{"type":"text","text":"看图"},{"type":"image","data":"YWJj","mimeType":"image/png"},{"type":"image","data":"ZA==","mimeType":"image/jpeg"}],"timestamp":123}`,
+		`{"role":"user","content":[{"type":"text","text":"View image"},{"type":"image","data":"YWJj","mimeType":"image/png"},{"type":"image","data":"ZA==","mimeType":"image/jpeg"}],"timestamp":123}`,
 		`{"role":"assistant","content":[],"timestamp":0,"stopReason":"stop"}`,
 		`{"role":"assistant","content":[{"type":"thinking","thinking":"plan","redacted":false},{"type":"text","text":"ok"},{"type":"toolCall","id":"1","name":"read","arguments":{}}],"timestamp":42,"stopReason":"toolUse"}`,
 		`{"role":"assistant","content":[],"timestamp":2,"stopReason":"error","errorMessage":"failed"}`,
