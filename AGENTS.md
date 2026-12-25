@@ -12,6 +12,8 @@ Use that issue as the primary reference for phase ordering and architectural int
 
 ## Architecture Principles
 
+Follow Pi's architecture and behavior where applicable. Use idiomatic Go to implement them. Keep abstractions small and introduce them only when needed.
+
 Preserve Pi's core separation of concerns:
 
 ```text
