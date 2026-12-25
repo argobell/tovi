@@ -16,7 +16,7 @@
   · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Tovi can read files, edit code, and run shell commands. Give it a task or pipe in some context. Only the final reply goes to stdout.
+Tovi can read files, edit code, and run shell commands. Give it a task or pipe in some context. By default, only the final reply goes to stdout.
 
 ```sh
 git diff | tovi --no-tools "Write a commit message"
@@ -62,7 +62,13 @@ Pipe in test output to diagnose a failure without giving Tovi access to tools.
 go test ./... 2>&1 | tovi --no-tools "Explain the failures"
 ```
 
-Run `tovi --help` for all options. See [Print mode](notes/06-print-mode-cli.md) for provider configuration, tools, and exit codes.
+Use `--mode text` for the final reply or `--mode json` to stream [JSONL events](notes/12-print-rendering.md), including tool calls and results.
+
+```sh
+tovi --mode json --tools read "Explain this project" > events.jsonl
+```
+
+Event logs can contain prompts, model reasoning, file contents and images. Review them before sharing. Run `tovi --help` for all options.
 
 ## Go SDK
 

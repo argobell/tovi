@@ -16,7 +16,7 @@
   · <a href="README.md">English</a>
 </p>
 
-Tovi 可以读取文件、修改代码和执行命令。你可以直接交给它一个任务，也可以通过管道传入上下文。只有最终回答会写入标准输出。
+Tovi 可以读取文件、修改代码和执行命令。你可以直接交给它一个任务，也可以通过管道传入上下文。默认只将最终回答写入标准输出。
 
 ```sh
 git diff | tovi --no-tools "写一条提交信息"
@@ -62,7 +62,13 @@ tovi -p --tools read,edit "修正 README.md 中的错别字"
 go test ./... 2>&1 | tovi --no-tools "解释测试失败的原因"
 ```
 
-运行 `tovi --help` 查看所有选项。模型配置、工具选择和退出码详见[打印模式](notes/06-print-mode-cli.md)。
+使用 `--mode text` 获取最终回答，或使用 `--mode json` 实时输出包含工具调用和结果的 [JSONL 事件流](notes/12-print-rendering.md)。
+
+```sh
+tovi --mode json --tools read "解释这个项目的工作原理" > events.jsonl
+```
+
+事件日志可能包含输入、模型返回的思考内容、文件正文和图片。分享前请检查内容。运行 `tovi --help` 查看所有选项。
 
 ## Go SDK
 
