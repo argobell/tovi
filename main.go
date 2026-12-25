@@ -18,7 +18,7 @@ import (
 	"github.com/argobell/tovi/ai"
 )
 
-const version = "0.0.1"
+const version = "0.0.2"
 
 func main() {
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
