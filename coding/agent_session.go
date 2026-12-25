@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
+	"github.com/argobell/tovi/coding/resources"
 	"github.com/argobell/tovi/coding/session"
 	"github.com/argobell/tovi/coding/tools"
 )
@@ -25,6 +27,9 @@ type Config struct {
 
 	CWD     string
 	Session *session.Session
+
+	SkillsDir  string
+	PromptsDir string
 }
 
 type Event interface {
@@ -32,10 +37,11 @@ type Event interface {
 }
 
 type AgentSession struct {
-	agent    *agent.Agent
-	session  *session.Session
-	runMu    sync.Mutex
-	writeErr error
+	agent     *agent.Agent
+	session   *session.Session
+	runMu     sync.Mutex
+	writeErr  error
+	resources *resources.Resources
 }
 
 func NewAgentSession(config Config) (*AgentSession, error) {
@@ -68,7 +74,15 @@ func NewAgentSession(config Config) (*AgentSession, error) {
 	if err := a.ReplaceMessages(config.Session.Messages()); err != nil {
 		return nil, err
 	}
-	s := &AgentSession{agent: a, session: config.Session}
+	s := &AgentSession{
+		agent:   a,
+		session: config.Session,
+		resources: resources.Load(resources.Config{
+			CWD:        cwd,
+			SkillsDir:  config.SkillsDir,
+			PromptsDir: config.PromptsDir,
+		}),
+	}
 	a.Subscribe(s.persist)
 	return s, nil
 }
@@ -97,8 +111,29 @@ func (s *AgentSession) run(start func() (ai.AssistantMessage, error)) (ai.Assist
 	return reply, err
 }
 
+func (s *AgentSession) Diagnostics() []resources.Diagnostic {
+	return s.resources.Diagnostics()
+}
+
+func (s *AgentSession) expand(content []ai.UserContent) []ai.UserContent {
+	if len(content) == 0 {
+		return content
+	}
+	first, ok := content[0].(ai.TextContent)
+	if !ok || first.TextSignature != "" || !strings.HasPrefix(first.Text, "/") {
+		return content
+	}
+	text := s.resources.Expand(first.Text)
+	if text == first.Text {
+		return content
+	}
+	out := slices.Clone(content)
+	out[0] = ai.Text(text)
+	return out
+}
+
 func (s *AgentSession) Prompt(ctx context.Context, content ...ai.UserContent) (ai.AssistantMessage, error) {
-	return s.run(func() (ai.AssistantMessage, error) { return s.agent.Prompt(ctx, content...) })
+	return s.run(func() (ai.AssistantMessage, error) { return s.agent.Prompt(ctx, s.expand(content)...) })
 }
 
 func (s *AgentSession) Continue(ctx context.Context) (ai.AssistantMessage, error) {
@@ -106,8 +141,8 @@ func (s *AgentSession) Continue(ctx context.Context) (ai.AssistantMessage, error
 }
 
 func (s *AgentSession) Abort()                             { s.agent.Abort() }
-func (s *AgentSession) Steer(content ...ai.UserContent)    { s.agent.Steer(content...) }
-func (s *AgentSession) FollowUp(content ...ai.UserContent) { s.agent.FollowUp(content...) }
+func (s *AgentSession) Steer(content ...ai.UserContent)    { s.agent.Steer(s.expand(content)...) }
+func (s *AgentSession) FollowUp(content ...ai.UserContent) { s.agent.FollowUp(s.expand(content)...) }
 func (s *AgentSession) ClearQueues()                       { s.agent.ClearQueues() }
 func (s *AgentSession) State() agent.State                 { return s.agent.State() }
 
