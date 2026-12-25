@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"path/filepath"
+	"slices"
 
 	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
@@ -27,6 +28,10 @@ type tool[T any] struct {
 }
 
 func (t tool[T]) Definition() ai.Tool { return t.definition }
+
+func (t tool[T]) PromptInfo() (string, []string) {
+	return t.promptSnippet, slices.Clone(t.promptGuidelines)
+}
 
 func (t tool[T]) Execute(ctx context.Context, call ai.ToolCall, onUpdate func(agent.ToolResult)) (agent.ToolResult, error) {
 	if err := ctx.Err(); err != nil {

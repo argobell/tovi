@@ -1,7 +1,6 @@
 package coding
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -16,8 +15,6 @@ import (
 	"github.com/argobell/tovi/coding/tools"
 )
 
-const defaultSystem = "You are Tovi, a concise coding agent. Use available tools when needed. Summarize the result in your final reply."
-
 type Config struct {
 	Provider ai.Provider
 	Model    ai.Model
@@ -30,6 +27,8 @@ type Config struct {
 
 	SkillsDir  string
 	PromptsDir string
+
+	ProjectInstructions []ProjectInstruction
 }
 
 type Event interface {
@@ -64,24 +63,31 @@ func NewAgentSession(config Config) (*AgentSession, error) {
 	if config.Tools == nil {
 		config.Tools = tools.Default(cwd)
 	}
+	loaded := resources.Load(resources.Config{
+		CWD:        cwd,
+		SkillsDir:  config.SkillsDir,
+		PromptsDir: config.PromptsDir,
+	})
 	a := agent.New(agent.Config{
 		Provider: config.Provider,
 		Model:    config.Model,
-		System:   cmp.Or(config.System, defaultSystem),
-		Tools:    config.Tools,
-		Hooks:    config.Hooks,
+		System: BuildSystemPrompt(PromptInput{
+			Preamble:            config.System,
+			Tools:               toolPrompts(config.Tools),
+			ProjectInstructions: config.ProjectInstructions,
+			Skills:              loaded.Skills(),
+			CWD:                 cwd,
+		}),
+		Tools: config.Tools,
+		Hooks: config.Hooks,
 	})
 	if err := a.ReplaceMessages(config.Session.Messages()); err != nil {
 		return nil, err
 	}
 	s := &AgentSession{
-		agent:   a,
-		session: config.Session,
-		resources: resources.Load(resources.Config{
-			CWD:        cwd,
-			SkillsDir:  config.SkillsDir,
-			PromptsDir: config.PromptsDir,
-		}),
+		agent:     a,
+		session:   config.Session,
+		resources: loaded,
 	}
 	a.Subscribe(s.persist)
 	return s, nil
