@@ -117,6 +117,8 @@ func (s *AgentSession) run(start func() (ai.AssistantMessage, error)) (ai.Assist
 	return reply, err
 }
 
+func (s *AgentSession) Header() session.Header { return s.session.Header() }
+
 func (s *AgentSession) Diagnostics() []resources.Diagnostic {
 	return s.resources.Diagnostics()
 }

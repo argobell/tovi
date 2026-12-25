@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -20,6 +21,7 @@ import (
 const version = "0.0.1"
 
 func main() {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
@@ -30,6 +32,7 @@ func isTerminal(stream any) bool {
 
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	var printMode, noTools bool
+	var mode string
 	var model ai.Model
 	var names []string
 	exitCode := 2
@@ -37,6 +40,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		Use:   "tovi [options] [prompt]",
 		Short: "Tovi — A minimal coding agent for your terminal.",
 		Example: `  tovi -p "Explain this project"
+  tovi --mode json "Review the changes"
   tovi -p --tools read,edit "Fix the typo in README.md"
   tovi -p --provider deepseek --model deepseek-flash "Fix the tests"
   git diff | tovi "Write a commit message"`,
@@ -44,14 +48,17 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if mode != "text" && mode != "json" {
+				return fmt.Errorf("unknown mode %q\nAvailable modes: text, json.", mode)
+			}
 			selected, err := selectTools(names, noTools)
 			if err != nil {
 				return err
 			}
 			noArgs := len(args) == 0 && cmd.Flags().NFlag() == 0
 			if isTerminal(in) {
-				if !printMode && isTerminal(out) && len(args) > 0 {
-					return errors.New("use --print to run a prompt")
+				if !printMode && !cmd.Flags().Changed("mode") && isTerminal(out) && len(args) > 0 {
+					return errors.New("use --print or --mode to run a prompt")
 				}
 			} else {
 				input, err := readInput(cmd.Context(), in)
@@ -75,12 +82,13 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 				return err
 			}
 			exitCode = 1
-			return runPrint(cmd.Context(), config, prompt, out)
+			return runPrint(cmd.Context(), config, prompt, mode, out)
 		},
 	}
 	flags := cmd.Flags()
 	flags.SortFlags = false
-	flags.BoolVarP(&printMode, "print", "p", false, "Print the final response and exit")
+	flags.BoolVarP(&printMode, "print", "p", false, "Run a prompt and exit")
+	flags.StringVar(&mode, "mode", "text", "Output mode (text, json)")
 	flags.StringVar(&model.Provider, "provider", cmp.Or(os.Getenv("TOVI_PROVIDER"), "openai"), "Model provider (openai, deepseek)")
 	flags.StringVar(&model.ID, "model", os.Getenv("TOVI_MODEL"), "Model to use")
 	flags.StringSliceVarP(&names, "tools", "t", nil, "Select tools to use")
@@ -96,6 +104,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	cmd.SetErr(errOut)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	context.AfterFunc(ctx, stop)
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return 130
@@ -108,7 +117,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 func showHelp(cmd *cobra.Command, _ []string) {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "%s\n\nUsage:\n  %s\n\nOptions:\n", cmd.Short, cmd.Use)
-	values := map[string]string{"provider": " <name>", "model": " <id>", "tools": " <names>"}
+	values := map[string]string{"mode": " <mode>", "provider": " <name>", "model": " <id>", "tools": " <names>"}
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
 		short := "    "
 		if f.Shorthand != "" {
