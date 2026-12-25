@@ -25,7 +25,7 @@ func TestHelp(t *testing.T) {
 		for _, text := range []string{
 			"Tovi — A minimal coding agent for your terminal.",
 			"Usage:", "tovi [options] [prompt]", "Options:",
-			"-p, --print", "--provider <name>", "--model <id>",
+			"-p, --print", "--mode <mode>", "--provider <name>", "--model <id>",
 			"-t, --tools <names>", "Select tools to use", "--no-tools",
 			"-h, --help", "-v, --version", "Examples:", "--tools read,edit", "git diff | tovi",
 		} {
@@ -56,6 +56,10 @@ func TestInvalidArgument(t *testing.T) {
 		want string
 	}{
 		{[]string{"--unknown"}, "--unknown"},
+		{[]string{"--mode", "rpc", "hello"}, "unknown mode"},
+		{[]string{"--mode=", "hello"}, "unknown mode"},
+		{[]string{"--mode", "json"}, "missing prompt"},
+		{[]string{"--mode", "json", "hello"}, "no model specified"},
 		{[]string{"-p", "hello", "-t", "read, read", "--model", "test"}, "duplicate"},
 		{[]string{"-p", "hello", "-t", "", "--model", "test"}, "--tools"},
 		{[]string{"-p"}, "missing prompt"},

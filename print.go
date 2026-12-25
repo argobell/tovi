@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,9 @@ import (
 	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
 	"github.com/argobell/tovi/coding"
+	"github.com/argobell/tovi/coding/session"
 	"github.com/argobell/tovi/coding/tools"
+	"github.com/argobell/tovi/internal/jsonl"
 )
 
 func readInput(ctx context.Context, in io.Reader) (string, error) {
@@ -92,21 +95,52 @@ func selectTools(names []string, disabled bool) ([]agent.Tool, error) {
 	return selected, nil
 }
 
-func runPrint(ctx context.Context, config coding.Config, prompt string, out io.Writer) error {
+func runPrint(ctx context.Context, config coding.Config, prompt, mode string, out io.Writer) error {
 	s, err := coding.NewAgentSession(config)
 	if err != nil {
 		return err
 	}
+	var writeErr error
+	if mode == "json" {
+		write := func(data []byte, err error) error {
+			if err != nil {
+				return err
+			}
+			_, err = out.Write(append(data, '\n'))
+			return err
+		}
+		header := struct {
+			Type string `json:"type"`
+			session.Header
+		}{"session", s.Header()}
+		if err := write(json.Marshal(header)); err != nil {
+			return err
+		}
+		unsubscribe := s.Subscribe(func(event coding.Event) {
+			if writeErr != nil {
+				return
+			}
+			if writeErr = write(jsonl.MarshalEvent(event)); writeErr != nil {
+				s.Abort()
+			}
+		})
+		defer unsubscribe()
+	}
 	reply, err := s.Prompt(ctx, ai.Text(prompt))
+	if writeErr != nil {
+		return writeErr
+	}
 	if err != nil {
 		return err
 	}
-	text := reply.Text()
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
-	if _, err := io.WriteString(out, text); err != nil {
-		return err
+	if mode == "text" {
+		text := reply.Text()
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		if _, err := io.WriteString(out, text); err != nil {
+			return err
+		}
 	}
 	if reply.StopReason == ai.StopLength {
 		return errors.New("response truncated at the model's output limit")
