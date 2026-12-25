@@ -39,32 +39,57 @@ func (e MessageUpdateEvent) MarshalJSON() ([]byte, error) {
 	if e.Message == nil {
 		return nil, errors.New("missing assistant message")
 	}
-	fields := updateFields[any]{Message: e.Message}
+	delta, err := e.delta()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(tagged(e.Type(), updateFields[any]{Message: e.Message, Event: delta}))
+}
+
+func (e MessageUpdateEvent) MarshalDelta() ([]byte, error) {
+	delta, err := e.delta()
+	if err != nil {
+		return nil, err
+	}
+	if delta == nil {
+		return nil, errors.New("missing assistant message delta")
+	}
+	var usage *ai.Usage
+	if e.Message != nil {
+		usage = e.Message.Usage
+	}
+	return json.Marshal(tagged(e.Type(), struct {
+		Event any       `json:"assistantMessageEvent"`
+		Usage *ai.Usage `json:"usage,omitzero"`
+	}{delta, usage}))
+}
+
+func (e MessageUpdateEvent) delta() (any, error) {
 	switch v := e.Event.(type) {
 	case nil:
+		return nil, nil
 	case ai.TextDelta:
-		fields.Event = tagged("text_delta", textDelta{&v.Delta})
+		return tagged("text_delta", textDelta{&v.Delta}), nil
 	case ai.ThinkingDelta:
-		fields.Event = tagged("thinking_delta", thinkingDelta{&v.Delta, v.ThinkingSignature})
+		return tagged("thinking_delta", thinkingDelta{&v.Delta, v.ThinkingSignature}), nil
 	case ai.ToolCallStart:
 		if v.Index < 0 || v.ID == "" || v.Name == "" {
 			return nil, errors.New("invalid tool call start")
 		}
-		fields.Event = tagged("toolcall_start", toolCallStart{&v.Index, v.ID, v.Name})
+		return tagged("toolcall_start", toolCallStart{&v.Index, v.ID, v.Name}), nil
 	case ai.ToolCallDelta:
 		if v.Index < 0 {
 			return nil, errors.New("invalid tool call index")
 		}
-		fields.Event = tagged("toolcall_delta", toolCallDelta{&v.Index, &v.Delta})
+		return tagged("toolcall_delta", toolCallDelta{&v.Index, &v.Delta}), nil
 	case ai.ToolCallEnd:
 		if v.Index < 0 {
 			return nil, errors.New("invalid tool call index")
 		}
-		fields.Event = tagged("toolcall_end", toolCallEnd[ai.ToolCall]{&v.Index, v.Call})
+		return tagged("toolcall_end", toolCallEnd[ai.ToolCall]{&v.Index, v.Call}), nil
 	default:
 		return nil, fmt.Errorf("unexpected message update %T", v)
 	}
-	return json.Marshal(tagged(e.Type(), fields))
 }
 
 func decodeUpdate(data jsontext.Value, m *ai.AssistantMessage) (ai.StreamEvent, error) {
