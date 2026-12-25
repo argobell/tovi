@@ -71,6 +71,52 @@ func TestSessionResources(t *testing.T) {
 	}
 }
 
+func TestTextPointerExpansion(t *testing.T) {
+	dir := t.TempDir()
+	resourceFile(t, dir, "prompts/check.md", "Check $1")
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("ok"), answer("ok")}}
+	s := newSession(t, coding.Config{CWD: dir, Provider: p, PromptsDir: "prompts"})
+	text := ai.Text("/check agent")
+	signed := ai.TextContent{Text: "/check signed", TextSignature: "signature"}
+	image := ai.Image([]byte("abc"), "image/png")
+	input := []ai.UserContent{&text, image}
+	s.FollowUp(&signed)
+	if _, err := s.Prompt(t.Context(), input...); err != nil {
+		t.Fatal(err)
+	}
+	messages := s.State().Messages
+	want := ai.Blocks[ai.UserContent]{ai.Text("Check agent"), image}
+	if !reflect.DeepEqual(messages[0].(ai.UserMessage).Content, want) || input[0] != &text || text.Text != "/check agent" {
+		t.Fatal(messages[0], input)
+	}
+	if got := messages[2].(ai.UserMessage).Content[0]; got != &signed {
+		t.Fatalf("changed signed text: %v", got)
+	}
+}
+
+func TestSkillExpansionFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := resourceFile(t, dir, "skills/review/SKILL.md", "---\ndescription: Review\n---\nCheck tests.")
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("ok"), answer("ok")}}
+	s := newSession(t, coding.Config{CWD: dir, Provider: p, SkillsDir: "skills"})
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	const command = "/skill:review tests"
+	s.FollowUp(ai.Text(command))
+	if _, err := s.Prompt(t.Context(), ai.Text(command)); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Diagnostics()) != 0 || len(p.Calls) != 2 {
+		t.Fatalf("diagnostics %v, calls %d", s.Diagnostics(), len(p.Calls))
+	}
+	for _, req := range p.Calls {
+		if got := req.Messages[len(req.Messages)-1].Text(); got != command {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestQueuedResources(t *testing.T) {
 	dir := t.TempDir()
 	const name = "skills/review/SKILL.md"
@@ -81,7 +127,7 @@ func TestQueuedResources(t *testing.T) {
 	s := newSession(t, coding.Config{CWD: dir, Provider: p, SkillsDir: "skills", PromptsDir: "prompts"})
 	s.Subscribe(func(e coding.Event) {
 		if e.Type() == agent.ToolExecutionStart {
-			s.Steer(ai.Text("/skill:review now"))
+			s.Steer(&ai.TextContent{Text: "/skill:review now"})
 			s.FollowUp(ai.Text("/check later"))
 			if err := os.WriteFile(path, []byte(header+"new"), 0600); err != nil {
 				t.Error(err)

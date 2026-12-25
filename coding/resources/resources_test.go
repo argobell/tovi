@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -24,17 +25,24 @@ func TestResources(t *testing.T) {
 	}
 	skills[0].Name = "changed"
 	templates[0].Content = "changed"
-	if r.Skills()[0].Name != "check" || r.Expand("/check agent") != "Check agent" || !strings.Contains(r.Expand("/skill:check"), "\nskill\n") {
+	if r.Skills()[0].Name != "check" || r.Templates()[0] != want {
 		t.Fatal("resources changed through snapshot")
 	}
-	if got := Load(Config{}).Expand("/check agent"); got != "/check agent" {
-		t.Fatal(got)
+	if got, err := r.Expand("/check agent"); err != nil || got != "Check agent" {
+		t.Fatal(got, err)
+	}
+	if got, err := r.Expand("/skill:check"); err != nil || !strings.Contains(got, "\nskill\n") {
+		t.Fatal(got, err)
+	}
+	if got, err := Load(Config{}).Expand("/check agent"); err != nil || got != "/check agent" {
+		t.Fatal(got, err)
 	}
 }
 
-func TestConcurrentDiagnostics(t *testing.T) {
+func TestConcurrentExpansion(t *testing.T) {
 	dir := t.TempDir()
 	path := write(t, dir, "review/SKILL.md", header+"body")
+	bad := write(t, dir, "bad/SKILL.md", "missing description")
 	r := Load(Config{SkillsDir: dir})
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -42,11 +50,11 @@ func TestConcurrentDiagnostics(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
-			if got := r.Expand("/skill:review"); got != "/skill:review" {
-				t.Error(got)
+			if got, err := r.Expand("/skill:review"); got != "/skill:review" || !errors.Is(err, os.ErrNotExist) {
+				t.Error(got, err)
 			}
 			d := r.Diagnostics()
-			if len(d) == 0 || d[0].Path != path {
+			if len(d) != 1 || d[0].Path != bad {
 				t.Error(d)
 				return
 			}
@@ -54,7 +62,7 @@ func TestConcurrentDiagnostics(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if d := r.Diagnostics(); len(d) != 10 || d[0].Path != path {
+	if d := r.Diagnostics(); len(d) != 1 || d[0].Path != bad {
 		t.Fatal(d)
 	}
 }

@@ -119,12 +119,16 @@ func (s *AgentSession) expand(content []ai.UserContent) []ai.UserContent {
 	if len(content) == 0 {
 		return content
 	}
-	first, ok := content[0].(ai.TextContent)
+	block := content[0]
+	if ptr, ok := block.(*ai.TextContent); ok && ptr != nil {
+		block = *ptr
+	}
+	first, ok := block.(ai.TextContent)
 	if !ok || first.TextSignature != "" || !strings.HasPrefix(first.Text, "/") {
 		return content
 	}
-	text := s.resources.Expand(first.Text)
-	if text == first.Text {
+	text, err := s.resources.Expand(first.Text)
+	if err != nil || text == first.Text {
 		return content
 	}
 	out := slices.Clone(content)

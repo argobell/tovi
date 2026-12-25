@@ -107,11 +107,14 @@ it leaves the rest of that directory to the skill. A Markdown file directly
 inside the skills directory can also define a skill. The YAML header's
 `name` takes precedence over the directory name.
 
-A missing description in `SKILL.md` skips that skill. Check
-`s.Diagnostics()` for the path and reason. Other skills remain available.
+`s.Diagnostics()` reports problems found when loading resources. For
+example, a missing description in `SKILL.md` skips that skill and adds
+a warning with the path and reason. Other skills remain available.
+
 An explicit invocation reads the current body, even if the header sets
-`disable-model-invocation: true`. If the file disappears, the session
-records a warning and sends the original text.
+`disable-model-invocation: true`. If a skill can no longer be read or
+parsed, `AgentSession` keeps the original input. The failure leaves
+`Diagnostics()` unchanged.
 
 Templates come from Markdown files directly inside the prompts directory.
 The filename supplies the name. A template can include a description and
@@ -130,8 +133,10 @@ Start a new session to pick up template edits or newly added files.
 
 To inspect a directory without starting an agent, use `resources.Load`
 from `github.com/argobell/tovi/coding/resources`. Its `Skills()` and
-`Templates()` methods return copies sorted by name. `Expand` applies the
-same rules as `AgentSession`.
+`Templates()` methods return copies sorted by name. Call
+`text, err := r.Expand(input)` to handle expansion errors directly.
+A failed skill invocation returns the original text and the error.
+Unknown commands pass through with a nil error.
 
 ## Template arguments
 
@@ -154,9 +159,9 @@ Expansion happens once. For example, `/check agent '$1'` gives
 ## Messages and history
 
 `Prompt`, `Steer` and `FollowUp` expand a command at the start of the
-first content block if it is unsigned text. Images and later blocks stay
-in place. Queued messages keep the text they had when they entered the
-queue.
+first content block if it is unsigned text. Both `ai.TextContent` and
+`*ai.TextContent` work. Images and later blocks stay in place. Queued
+messages keep the text they had when they entered the queue.
 
 The session saves the expanded user message. If you edit a template and
 reopen the conversation, the old question stays in the history. On a
@@ -167,7 +172,7 @@ expanding the question again.
 
 ```sh
 go test -v ./coding/resources
-go test -v ./coding -run 'SessionResources|QueuedResources|ResourceReplay'
+go test -v ./coding -run 'Resources|Expansion|ResourceReplay'
 make check
 go test -race ./...
 ```
