@@ -89,6 +89,12 @@ func (a *Agent) ClearQueues() {
 	a.steering, a.followUp = nil, nil
 }
 
+func (a *Agent) HasQueuedMessages() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.steering) > 0 || len(a.followUp) > 0
+}
+
 func (a *Agent) dequeue(queues ...*[]ai.Message) ai.Message {
 	a.mu.Lock()
 	defer a.mu.Unlock()

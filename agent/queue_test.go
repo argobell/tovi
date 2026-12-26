@@ -106,6 +106,20 @@ func TestAgentContinueQueues(t *testing.T) {
 	}
 }
 
+func TestHasQueuedMessages(t *testing.T) {
+	a := New(Config{})
+	for _, enqueue := range []func(...ai.UserContent){a.Steer, a.FollowUp} {
+		enqueue(ai.Text("next"))
+		if !a.HasQueuedMessages() {
+			t.Fatal("missing queued input")
+		}
+		a.ClearQueues()
+		if a.HasQueuedMessages() {
+			t.Fatal("queue still populated after clear")
+		}
+	}
+}
+
 func TestAgentClearQueues(t *testing.T) {
 	a := New(Config{})
 	for _, clear := range []func(){
