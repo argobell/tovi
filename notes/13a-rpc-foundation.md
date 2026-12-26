@@ -91,8 +91,8 @@ and messages to show the boundaries of a single run.
 
 - A successful response means the task started. A rejected prompt produces
   only a failed response.
-- `agent_end` finishes the agent loop. The session may still need to recover
-  from a failed write.
+- `agent_end` finishes one agent loop. The session may still need to recover
+  from a failed write or start another loop for [late input](13b-rpc-agent-control.md).
 - `agent_settled` arrives once the session can accept another prompt.
   Check `aborted` for cancellation and `error` for a run failure. A tool
   error can be recoverable. Check the final assistant's `stopReason` for

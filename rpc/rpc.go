@@ -11,7 +11,6 @@ import (
 	"io"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
@@ -105,121 +104,105 @@ func readCommands(ctx context.Context, reader *bufio.Reader, commands chan<- com
 	}
 }
 
-type run struct {
-	ctx, ready context.Context
-	cancel     context.CancelFunc
-	done       chan error
-	started    chan struct{}
-	written    chan struct{}
-	writeErr   chan error
-}
-
 type server struct {
 	session *coding.AgentSession
 	ctx     context.Context
+	cancel  context.CancelCauseFunc
 	out     io.Writer
 	outMu   sync.Mutex
-	run     atomic.Pointer[run]
+	done    <-chan error
 }
 
 func (s *server) write(data []byte, err error) error {
-	if err != nil {
-		return err
-	}
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
-	_, err = s.out.Write(append(data, '\n'))
+	if s.ctx.Err() != nil {
+		return context.Cause(s.ctx)
+	}
+	if err == nil {
+		_, err = s.out.Write(append(data, '\n'))
+	}
+	if err != nil {
+		s.cancel(err)
+	}
 	return err
 }
 
 func (s *server) send(value any) error { return s.write(json.Marshal(value)) }
 
-func (s *server) event(event coding.Event) {
-	r := s.run.Load()
-	if r == nil || s.ctx.Err() != nil {
-		return
+func (s *server) start(c command) error {
+	if s.done != nil {
+		return s.send(c.reply(nil, agent.ErrBusy.Error()))
 	}
-	if event.Type() == agent.AgentStart {
-		close(r.started)
-		select {
-		case <-r.ready.Done():
-		case <-r.ctx.Done():
-			return
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	s.done = done
+	go func() {
+		first := true
+		unsubscribe := s.session.Subscribe(func(event coding.Event) {
+			if first && s.send(c.reply(nil, "")) != nil {
+				return
+			}
+			if s.write(coding.MarshalEvent(event)) != nil {
+				return
+			}
+			if first {
+				first = false
+				select {
+				case started <- struct{}{}:
+				case <-s.ctx.Done():
+				}
+			}
+		})
+		var err error
+		if c.Type == "continue" {
+			_, err = s.session.Continue(s.ctx)
+		} else {
+			_, err = s.session.Prompt(s.ctx, ai.Text(c.Message))
 		}
-		defer close(r.written)
-	}
-	if err := s.write(coding.MarshalEvent(event)); err != nil {
-		select {
-		case r.writeErr <- err:
-		default:
+		unsubscribe()
+		done <- err
+	}()
+	select {
+	case <-started:
+		return nil
+	case err := <-done:
+		s.done = nil
+		if s.ctx.Err() != nil {
+			return context.Cause(s.ctx)
 		}
-		r.cancel()
+		return s.send(c.reply(nil, err.Error()))
+	case <-s.ctx.Done():
+		return context.Cause(s.ctx)
 	}
 }
 
-func (s *server) handle(ctx context.Context, c command) error {
+func (s *server) handle(c command) error {
 	if c.parseErr != nil {
 		if c.Type == "" {
 			c.Type = "parse"
 		}
 		return s.send(c.reply(nil, c.parseErr.Error()))
 	}
-	switch c.Type {
-	case "prompt":
+	if c.Type == "prompt" || c.Type == "steer" || c.Type == "follow_up" {
 		if c.Images != nil && string(c.Images) != "null" {
 			return s.send(c.reply(nil, "image input is not supported"))
 		}
 		if strings.TrimSpace(c.Message) == "" {
 			return s.send(c.reply(nil, "missing message"))
 		}
-		if s.run.Load() != nil {
-			return s.send(c.reply(nil, agent.ErrBusy.Error()))
-		}
-		runCtx, cancel := context.WithCancel(ctx)
-		readyCtx, allow := context.WithCancel(context.Background())
-		defer allow()
-		r := &run{
-			ctx: runCtx, ready: readyCtx, cancel: cancel,
-			done: make(chan error, 1), started: make(chan struct{}),
-			written: make(chan struct{}), writeErr: make(chan error, 1),
-		}
-		s.run.Store(r)
-		go func() {
-			_, err := s.session.Prompt(runCtx, ai.Text(c.Message))
-			r.done <- err
-		}()
-		select {
-		case <-r.started:
-			if err := s.send(c.reply(nil, "")); err != nil {
-				cancel()
-				return err
-			}
-			allow()
-			select {
-			case <-r.written:
-			case <-ctx.Done():
-				return context.Cause(ctx)
-			}
-			return nil
-		case err := <-r.done:
-			s.run.Store(nil)
-			if writeErr := take(r.writeErr); writeErr != nil {
-				return writeErr
-			}
-			message := ""
-			if err != nil {
-				message = err.Error()
-			}
-			return s.send(c.reply(nil, message))
-		case <-ctx.Done():
-			allow()
-			return context.Cause(ctx)
-		}
+	}
+	switch c.Type {
+	case "prompt", "continue":
+		return s.start(c)
+	case "steer":
+		s.session.Steer(ai.Text(c.Message))
+	case "follow_up":
+		s.session.FollowUp(ai.Text(c.Message))
+	case "clear_queue":
+		s.session.ClearQueues()
 	case "abort":
-		if r := s.run.Load(); r != nil {
-			r.cancel()
-		}
-		return s.send(c.reply(nil, ""))
+		s.session.Abort()
 	case "get_state":
 		state := s.session.State()
 		data := struct {
@@ -229,7 +212,7 @@ func (s *server) handle(ctx context.Context, c command) error {
 			PendingSteering int    `json:"pendingSteering"`
 			PendingFollowUp int    `json:"pendingFollowUp"`
 			ErrorMessage    string `json:"errorMessage,omitempty"`
-		}{s.session.Header().ID, s.run.Load() != nil, len(state.Messages), state.PendingSteering, state.PendingFollowUp, state.ErrorMessage}
+		}{s.session.Header().ID, s.done != nil, len(state.Messages), state.PendingSteering, state.PendingFollowUp, state.ErrorMessage}
 		return s.send(c.reply(data, ""))
 	case "get_messages":
 		return s.send(c.reply(struct {
@@ -238,72 +221,50 @@ func (s *server) handle(ctx context.Context, c command) error {
 	default:
 		return s.send(c.reply(nil, "unknown command"))
 	}
+	return s.send(c.reply(nil, ""))
 }
 
-func take(errors chan error) error {
-	select {
-	case err := <-errors:
-		return err
-	default:
-		return nil
+func (s *server) settle(result error) error {
+	settled := struct {
+		Type    string `json:"type"`
+		Aborted bool   `json:"aborted"`
+		Error   string `json:"error,omitempty"`
+	}{Type: "agent_settled", Aborted: errors.Is(result, context.Canceled)}
+	if result != nil && !settled.Aborted {
+		settled.Error = result.Error()
 	}
+	return s.send(settled)
 }
 
 func Run(ctx context.Context, session *coding.AgentSession, in io.Reader, out io.Writer) (err error) {
-	ctx, cancel := context.WithCancel(ctx)
-	s := server{session: session, ctx: ctx, out: out}
-	reader := bufio.NewReader(in)
+	ctx, cancel := context.WithCancelCause(ctx)
+	s := server{session: session, ctx: ctx, cancel: cancel, out: out}
 	commands := make(chan commandRecord)
-	go readCommands(ctx, reader, commands)
-	unsubscribe := session.Subscribe(s.event)
+	go readCommands(ctx, bufio.NewReader(in), commands)
 	defer func() {
-		cancel()
-		if r := s.run.Load(); r != nil {
-			r.cancel()
-			<-r.done
+		cancel(err)
+		if s.done != nil {
+			<-s.done
 		}
-		unsubscribe()
 		if r, ok := in.(io.Closer); ok && err != nil {
 			r.Close()
 		}
 	}()
 	for {
-		var done <-chan error
-		if r := s.run.Load(); r != nil {
-			done = r.done
-		}
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case record, ok := <-commands:
 			if !ok {
-				return nil
+				return context.Cause(ctx)
 			}
 			if record.err != nil {
 				return record.err
 			}
-			err = s.handle(ctx, record.command)
-		case result := <-done:
-			r := s.run.Load()
-			s.run.Store(nil)
-			if ctx.Err() != nil {
-				return context.Cause(ctx)
-			}
-			if r == nil {
-				continue
-			}
-			if writeErr := take(r.writeErr); writeErr != nil {
-				return writeErr
-			}
-			settled := struct {
-				Type    string `json:"type"`
-				Aborted bool   `json:"aborted"`
-				Error   string `json:"error,omitempty"`
-			}{Type: "agent_settled", Aborted: errors.Is(result, context.Canceled)}
-			if result != nil && !settled.Aborted {
-				settled.Error = result.Error()
-			}
-			err = s.send(settled)
+			err = s.handle(record.command)
+		case result := <-s.done:
+			s.done = nil
+			err = s.settle(result)
 		}
 		if err != nil {
 			return err
