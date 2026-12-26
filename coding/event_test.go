@@ -1,4 +1,4 @@
-package jsonl
+package coding
 
 import (
 	"bytes"
@@ -10,7 +10,6 @@ import (
 
 	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
-	"github.com/argobell/tovi/coding"
 )
 
 func TestMarshalEvent(t *testing.T) {
@@ -54,7 +53,7 @@ type unknownEvent struct{}
 func (unknownEvent) Type() agent.EventType { return "unknown" }
 
 func TestInvalidEvent(t *testing.T) {
-	for _, e := range []coding.Event{
+	for _, e := range []Event{
 		nil, unknownEvent{}, (*agent.AgentEndEvent)(nil), agent.MessageStartEvent{},
 		agent.MessageStartEvent{Message: (*ai.UserMessage)(nil)},
 		agent.MessageUpdateEvent{Message: &ai.AssistantMessage{}},

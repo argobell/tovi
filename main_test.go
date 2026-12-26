@@ -1,9 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runCLI(args ...string) (int, string, string) {
@@ -25,7 +34,7 @@ func TestHelp(t *testing.T) {
 		for _, text := range []string{
 			"Tovi — A minimal coding agent for your terminal.",
 			"Usage:", "tovi [options] [prompt]", "Options:",
-			"-p, --print", "--mode <mode>", "--provider <name>", "--model <id>",
+			"-p, --print", "--mode <mode>", "Output mode (text, json, rpc)", "--provider <name>", "--model <id>",
 			"-t, --tools <names>", "Select tools to use", "--no-tools",
 			"-h, --help", "-v, --version", "Examples:", "--tools read,edit", "git diff | tovi",
 		} {
@@ -56,7 +65,9 @@ func TestInvalidArgument(t *testing.T) {
 		want string
 	}{
 		{[]string{"--unknown"}, "--unknown"},
-		{[]string{"--mode", "rpc", "hello"}, "unknown mode"},
+		{[]string{"--mode", "invalid", "hello"}, "unknown mode"},
+		{[]string{"--mode", "rpc", "hello"}, "--mode rpc cannot"},
+		{[]string{"--mode", "rpc", "-p"}, "--mode rpc cannot"},
 		{[]string{"--mode=", "hello"}, "unknown mode"},
 		{[]string{"--mode", "json"}, "missing prompt"},
 		{[]string{"--mode", "json", "hello"}, "no model specified"},
@@ -90,5 +101,73 @@ func TestInvalidBaseURL(t *testing.T) {
 				t.Errorf("%s %q: exit %d, stdout %q, stderr %q", provider, value, code, out, stderr)
 			}
 		}
+	}
+}
+
+func TestRPCProcess(t *testing.T) {
+	if os.Getenv("TOVI_TEST_RPC_PROCESS") == "1" {
+		os.Args = []string{"tovi", "--mode", "rpc", "--no-tools"}
+		main()
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	t.Setenv("TOVI_TEST_RPC_PROCESS", "1")
+	t.Setenv("TOVI_PROVIDER", "openai")
+	t.Setenv("TOVI_MODEL", "demo")
+	t.Setenv("OPENAI_BASE_URL", server.URL)
+	t.Setenv("OPENAI_API_KEY", "test")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRPCProcess$")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(out)
+	send := func(command string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(in, command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(kind string) string {
+		t.Helper()
+		line, err := reader.ReadString('\n')
+		var record struct {
+			Type string `json:"type"`
+		}
+		if err != nil || json.Unmarshal([]byte(line), &record) != nil || record.Type != kind {
+			t.Fatalf("expected %s, got %q (%v)", kind, line, err)
+		}
+		return line
+	}
+	send(`{"id":"a","type":"prompt","message":"Hi"}`)
+	if line := read("response"); !strings.Contains(line, `"id":"a"`) || !strings.Contains(line, `"success":true`) {
+		t.Fatal(line)
+	}
+	for _, kind := range strings.Fields("agent_start turn_start message_start message_end message_start message_update message_end turn_end agent_end agent_settled") {
+		read(kind)
+	}
+	send(`{"id":"b","type":"get_messages"}`)
+	if line := read("response"); !strings.Contains(line, `"id":"b"`) || !strings.Contains(line, `"text":"hello"`) {
+		t.Fatal(line)
+	}
+	in.Close()
+	if err := cmd.Wait(); err != nil || stderr.Len() != 0 {
+		t.Fatalf("exit %v, stderr %q", err, stderr.String())
 	}
 }
