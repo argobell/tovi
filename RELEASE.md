@@ -1,45 +1,70 @@
-**Watch your agent work.**
+**Bring Tovi into your tools.**
 
-Tovi still prints just the final answer by default. With `--mode json`, you can
-follow each tool call, inspect its result, and stream the reply into your own
-application.
+Run Tovi as a subprocess, stream its replies, and steer the conversation
+from your own application. One process keeps the conversation open across
+requests.
 
 ## See it in action
 
-Which Go version does this project need? Watch Tovi read `go.mod` and answer
-the same question in both modes.
+Tovi reads `go.mod` once. DeepSeek answers the first question with the Go
+version, then uses the same conversation to identify the CLI framework.
 
-![Tovi reads go.mod with DeepSeek, showing the text reply and selected JSONL events](https://raw.githubusercontent.com/argobell/tovi/v0.0.2/assets/demo.gif)
+![Tovi reads go.mod, streams 1.27.5, then answers a queued follow-up with spf13/cobra](https://raw.githubusercontent.com/argobell/tovi/v0.0.3/assets/demo.gif)
 
-With a [provider configured](https://github.com/argobell/tovi/blob/v0.0.2/README.md#quick-start),
-try it in a Go project.
+The demo replays selected JSONL events from a real session at a slower pace.
+Each `message_update` shows a text fragment, and `message_end` shows the full reply.
+
+## RPC mode
+
+With a [provider configured](https://github.com/argobell/tovi/blob/v0.0.3/README.md#quick-start),
+start Tovi in a Go project.
 
 ```sh
-tovi --mode text --tools read "Read go.mod. Which Go version is required?"
-tovi --mode json --tools read "Read go.mod. Which Go version is required?"
+tovi --mode rpc --tools read
 ```
 
-The recording shows four events from the [JSONL stream](https://github.com/argobell/tovi/blob/v0.0.2/notes/12-print-rendering.md).
-The full stream can include prompts, file contents, and model reasoning.
-Review it before sharing.
+Tovi waits for input. Paste this line into the same terminal.
+
+```json
+{"id":"1","type":"prompt","message":"Read go.mod. Which Go version is required? Version only."}
+```
+
+The response with ID `1` confirms that the task started. Watch
+`message_update` for text deltas and `message_end` for complete messages.
+After `agent_settled`, queue a question and run it with `continue`.
+
+```jsonl
+{"id":"2","type":"follow_up","message":"Which CLI framework does it use? Name only."}
+{"id":"3","type":"continue"}
+```
+
+See the [RPC protocol and Python example](https://github.com/argobell/tovi/blob/v0.0.3/notes/13a-rpc-foundation.md)
+for request IDs, events, and process shutdown.
+
+## Agent control
+
+- Use `steer` to change the next step or `follow_up` to queue a separate task.
+- Inspect pending counts with `get_state` and completed messages with `get_messages`.
+- Use `abort` to interrupt a task and `clear_queue` to discard waiting messages.
+
+A task can pick up [late messages](https://github.com/argobell/tovi/blob/v0.0.3/notes/13b-rpc-agent-control.md)
+after `agent_end`. Wait for `agent_settled` before starting the next task.
 
 ## Go SDK
 
-- Save and reopen conversations with [AgentSession](https://github.com/argobell/tovi/blob/v0.0.2/notes/08-agent-session.md).
-  Use the [session tree](https://github.com/argobell/tovi/blob/v0.0.2/notes/07-session-tree.md) to try a different approach from an earlier message.
-- Use [hooks](https://github.com/argobell/tovi/blob/v0.0.2/notes/09-agent-hooks.md) to block a tool call, change its result, or request another turn.
-- Reuse instructions with [skills and prompt templates](https://github.com/argobell/tovi/blob/v0.0.2/notes/10-skills-and-prompt-templates.md).
-  Tovi builds the [system prompt](https://github.com/argobell/tovi/blob/v0.0.2/notes/11-system-prompt.md) from the tools, skills, and project instructions you provide.
+- Serve an existing `AgentSession` with `rpc.Run` or encode compact events with `coding.MarshalEvent`.
+- Check both queues with `Agent.HasQueuedMessages()` without copying history.
+  After an assistant reply, an explicit `Continue` with no queued input returns `agent.ErrNoQueuedMessage`.
 
 ## Upgrade
 
 ```sh
-go install github.com/argobell/tovi@v0.0.2
+go install github.com/argobell/tovi@v0.0.3
 ```
 
 Or download a binary for macOS, Linux, or Windows below.
 
-[Full changelog](https://github.com/argobell/tovi/compare/v0.0.1...v0.0.2)
+[Full changelog](https://github.com/argobell/tovi/compare/v0.0.2...v0.0.3)
 
 ---
 

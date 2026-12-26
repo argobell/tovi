@@ -24,7 +24,7 @@ import (
 	"github.com/argobell/tovi/rpc"
 )
 
-const version = "0.0.2"
+const version = "0.0.3"
 
 func main() {
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
