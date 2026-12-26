@@ -162,12 +162,13 @@ func TestPrintJSONCLI(t *testing.T) {
 }
 
 func TestPrintErrors(t *testing.T) {
+	const errorBody = "private provider error details"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/length/chat/completions" {
 			fmt.Fprint(w, "data: "+`{"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}`+"\n\ndata: [DONE]\n\n")
 			return
 		}
-		http.Error(w, "private", http.StatusUnauthorized)
+		http.Error(w, errorBody, http.StatusUnauthorized)
 	}))
 	defer server.Close()
 	t.Setenv("TOVI_PROVIDER", "deepseek")
@@ -181,11 +182,11 @@ func TestPrintErrors(t *testing.T) {
 	} {
 		t.Setenv("DEEPSEEK_BASE_URL", server.URL+tt.path)
 		code, out, stderr := runCLI("--print", "test")
-		if code != 1 || out != tt.output || !strings.Contains(stderr, tt.message) || strings.Contains(stderr, "private") {
+		if code != 1 || out != tt.output || !strings.Contains(stderr, tt.message) || strings.Contains(stderr, errorBody) {
 			t.Errorf("exit %d, stdout %q, stderr %q", code, out, stderr)
 		}
 		code, out, stderr = runCLI("-p", "--mode=json", "test")
-		if code != 1 || !strings.Contains(stderr, tt.message) || strings.Contains(out+stderr, "private") {
+		if code != 1 || !strings.Contains(stderr, tt.message) || strings.Contains(out+stderr, errorBody) {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, stderr)
 		}
 		if !strings.HasSuffix(out, `{"type":"turn_end","stopReason":"`+tt.reason+`"}`+"\n"+`{"type":"agent_end"}`+"\n") {
