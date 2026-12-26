@@ -9,7 +9,10 @@ import (
 	"github.com/argobell/tovi/ai"
 )
 
-var ErrBusy = errors.New("agent is already running")
+var (
+	ErrBusy            = errors.New("agent is already running")
+	ErrNoQueuedMessage = errors.New("cannot continue from an assistant message without queued input")
+)
 
 type State struct {
 	Messages         []ai.Message
@@ -147,7 +150,7 @@ func (a *Agent) queuedPrompt(ctx context.Context) (ai.Message, error) {
 	if msg := a.dequeue(&a.steering, &a.followUp); msg != nil {
 		return msg, nil
 	}
-	return nil, errors.New("no queued message to continue from")
+	return nil, ErrNoQueuedMessage
 }
 
 func (a *Agent) start(cancel context.CancelFunc, prompts []ai.Message) (LoopConfig, error) {
@@ -171,7 +174,7 @@ func (a *Agent) start(cancel context.CancelFunc, prompts []ai.Message) (LoopConf
 		case ai.UserMessage, *ai.UserMessage, ai.ToolResultMessage, *ai.ToolResultMessage:
 		case ai.AssistantMessage, *ai.AssistantMessage:
 			if len(a.steering) == 0 && len(a.followUp) == 0 {
-				return LoopConfig{}, errors.New("cannot continue from an assistant message without queued input")
+				return LoopConfig{}, ErrNoQueuedMessage
 			}
 			config.initialMessage = a.queuedPrompt
 		default:
@@ -193,7 +196,7 @@ func (a *Agent) run(ctx context.Context, prompts []ai.Message) (reply ai.Assista
 	}
 	defer func() {
 		var message string
-		if err != nil {
+		if err != nil && !(err == ErrNoQueuedMessage && reply.StopReason == "") {
 			message = err.Error()
 		}
 		a.mu.Lock()

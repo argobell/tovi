@@ -198,8 +198,11 @@ func TestAgentClearDuringContinue(t *testing.T) {
 			a.ClearQueues()
 		}
 	})
-	if _, err := a.Continue(t.Context()); err == nil || len(p.Calls) != 0 || len(a.State().Messages) != 1 {
+	if _, err := a.Continue(t.Context()); !errors.Is(err, ErrNoQueuedMessage) || len(p.Calls) != 0 || len(a.State().Messages) != 1 {
 		t.Fatalf("continued without input: %+v, %v", a.State(), err)
+	}
+	if _, err := a.Continue(t.Context()); !errors.Is(err, ErrNoQueuedMessage) {
+		t.Fatalf("empty queue before start: %v", err)
 	}
 }
 
