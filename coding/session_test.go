@@ -369,3 +369,181 @@ func TestPersistenceFailure(t *testing.T) {
 		t.Fatalf("reopen: %v, %v", saved, err)
 	}
 }
+
+func TestAutomaticContinuation(t *testing.T) {
+	history, path := fileSession(t)
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("first"), answer("second"), answer("last"), answer("explicit")}}
+	s := newSession(t, coding.Config{Provider: p, Session: history})
+	var starts, ends int
+	s.Subscribe(func(e coding.Event) {
+		switch e.Type() {
+		case agent.AgentStart:
+			starts++
+		case agent.AgentEnd:
+			ends++
+			if !s.State().IsRunning {
+				t.Fatal("idle before settlement")
+			}
+			if _, err := s.Continue(t.Context()); !errors.Is(err, agent.ErrBusy) {
+				t.Fatal(err)
+			}
+			switch ends {
+			case 1:
+				s.FollowUp(ai.Text("later"))
+			case 2:
+				s.Steer(ai.Text("now"))
+			}
+		}
+	})
+	reply, err := s.Prompt(t.Context(), ai.Text("start"))
+	if err != nil || reply.Text() != "last" || starts != 3 || ends != 3 || s.State().IsRunning {
+		t.Fatalf("reply %v, starts %d, ends %d, err %v", reply, starts, ends, err)
+	}
+	saved, err := session.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := saved.Messages()
+	if len(messages) != 6 || messages[2].Text() != "later" || messages[4].Text() != "now" || !reflect.DeepEqual(messages, s.State().Messages) {
+		t.Fatal(messages)
+	}
+	s.FollowUp(ai.Text("when ready"))
+	if len(p.Calls) != 3 || s.State().PendingFollowUp != 1 {
+		t.Fatal(s.State())
+	}
+	if reply, err = s.Continue(t.Context()); err != nil || reply.Text() != "explicit" || len(p.Calls) != 4 {
+		t.Fatal(reply, err)
+	}
+}
+
+func TestContinuationStops(t *testing.T) {
+	fault := errors.New("offline")
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"abort", context.Canceled}, {"length", nil}, {"stop", nil}, {"hook error", fault}, {"provider error", fault},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := answer("first")
+			if tc.name == "length" {
+				first.Events[2] = ai.Done{Message: ai.AssistantMessage{StopReason: ai.StopLength}}
+			}
+			if tc.name == "provider error" {
+				first = ai.FakeResponse{Err: fault}
+			}
+			p := &ai.FakeProvider{Responses: []ai.FakeResponse{first, answer("resumed")}}
+			hooks := agent.Hooks{FinishTurn: func(context.Context, agent.Turn) (agent.TurnDecision, error) {
+				if tc.name == "stop" {
+					return agent.TurnStop, nil
+				}
+				if tc.name == "hook error" && len(p.Calls) == 1 {
+					return agent.TurnDefault, fault
+				}
+				return agent.TurnDefault, nil
+			}}
+			s := newSession(t, coding.Config{Provider: p, Hooks: hooks})
+			unsubscribe := s.Subscribe(func(e coding.Event) {
+				if e.Type() == agent.AgentEnd {
+					s.FollowUp(ai.Text("queued"))
+					if tc.name == "abort" {
+						s.Abort()
+					}
+				}
+			})
+			_, err := s.Prompt(t.Context(), ai.Text("start"))
+			unsubscribe()
+			if !errors.Is(err, tc.want) || len(p.Calls) != 1 || s.State().PendingFollowUp != 1 {
+				t.Fatalf("err %v, state %+v", err, s.State())
+			}
+			if reply, err := s.Continue(t.Context()); err != nil || reply.Text() != "resumed" {
+				t.Fatal(reply, err)
+			}
+		})
+	}
+}
+
+func TestConcurrentSessionQueue(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("first"), answer("last")}}
+	s := newSession(t, coding.Config{Provider: p})
+	ending := make(chan struct{})
+	s.Subscribe(func(e coding.Event) {
+		if e.Type() == agent.AgentEnd && len(p.Calls) == 1 {
+			close(ending)
+		}
+	})
+	queued := make(chan struct{})
+	go func() {
+		<-ending
+		s.Steer(ai.Text("late"))
+		close(queued)
+	}()
+	if _, err := s.Prompt(t.Context(), ai.Text("start")); err != nil {
+		t.Fatal(err)
+	}
+	<-queued
+	if s.State().PendingSteering == 1 {
+		if _, err := s.Continue(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(p.Calls) != 2 || s.State().PendingSteering != 0 || len(s.State().Messages) != 4 {
+		t.Fatal(s.State())
+	}
+}
+
+func TestAbortAutomaticContinuation(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("first"), answer("second")}}
+	s := newSession(t, coding.Config{Provider: p})
+	starts := 0
+	unsubscribe := s.Subscribe(func(e coding.Event) {
+		switch e.Type() {
+		case agent.AgentEnd:
+			if starts == 1 {
+				s.FollowUp(ai.Text("next"))
+			}
+		case agent.AgentStart:
+			starts++
+			if starts == 2 {
+				s.Abort()
+			}
+		}
+	})
+	reply, err := s.Prompt(t.Context(), ai.Text("start"))
+	unsubscribe()
+	if !errors.Is(err, context.Canceled) || reply.Text() != "first" || s.State().PendingFollowUp != 1 || len(p.Calls) != 1 {
+		t.Fatal(reply, err, s.State())
+	}
+	if reply, err := s.Continue(t.Context()); err != nil || reply.Text() != "second" || len(p.Calls[1].Messages) != 3 {
+		t.Fatal(reply, err)
+	}
+}
+
+func TestClearAutomaticContinuation(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("first")}}
+	s := newSession(t, coding.Config{Provider: p})
+	starts := 0
+	s.Subscribe(func(e coding.Event) {
+		switch e.Type() {
+		case agent.AgentStart:
+			starts++
+			if starts == 2 {
+				s.ClearQueues()
+			}
+		case agent.AgentEnd:
+			if starts == 1 {
+				s.FollowUp(ai.Text("discard"))
+			}
+		}
+	})
+	reply, err := s.Prompt(t.Context(), ai.Text("start"))
+	if err != nil || reply.Text() != "first" || starts != 2 || len(p.Calls) != 1 {
+		t.Fatalf("reply %v, starts %d, calls %d, err %v", reply, starts, len(p.Calls), err)
+	}
+	if state := s.State(); state.ErrorMessage != "" || state.PendingFollowUp != 0 || len(state.Messages) != 2 {
+		t.Fatal(state)
+	}
+	if _, err := s.Continue(t.Context()); err == nil {
+		t.Fatal("explicit continuation requires queued input")
+	}
+}

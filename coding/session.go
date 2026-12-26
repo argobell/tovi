@@ -34,7 +34,9 @@ type Config struct {
 type AgentSession struct {
 	agent     *agent.Agent
 	session   *session.Session
-	runMu     sync.Mutex
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	stopped   bool
 	writeErr  error
 	resources *resources.Resources
 }
@@ -64,7 +66,15 @@ func NewAgentSession(config Config) (*AgentSession, error) {
 		SkillsDir:  config.SkillsDir,
 		PromptsDir: config.PromptsDir,
 	})
-	a := agent.New(agent.Config{
+	s := &AgentSession{session: config.Session, resources: loaded}
+	if finish := config.Hooks.FinishTurn; finish != nil {
+		config.Hooks.FinishTurn = func(ctx context.Context, turn agent.Turn) (agent.TurnDecision, error) {
+			decision, err := finish(ctx, turn)
+			s.stopped = decision == agent.TurnStop
+			return decision, err
+		}
+	}
+	s.agent = agent.New(agent.Config{
 		Provider: config.Provider,
 		Model:    config.Model,
 		System: BuildSystemPrompt(PromptInput{
@@ -77,15 +87,10 @@ func NewAgentSession(config Config) (*AgentSession, error) {
 		Tools: config.Tools,
 		Hooks: config.Hooks,
 	})
-	if err := a.ReplaceMessages(config.Session.Messages()); err != nil {
+	if err := s.agent.ReplaceMessages(config.Session.Messages()); err != nil {
 		return nil, err
 	}
-	s := &AgentSession{
-		agent:     a,
-		session:   config.Session,
-		resources: loaded,
-	}
-	a.Subscribe(s.persist)
+	s.agent.Subscribe(s.persist)
 	return s, nil
 }
 
@@ -100,16 +105,45 @@ func (s *AgentSession) persist(event agent.Event) {
 	}
 }
 
-func (s *AgentSession) run(start func() (ai.AssistantMessage, error)) (ai.AssistantMessage, error) {
-	if !s.runMu.TryLock() {
+func (s *AgentSession) shouldContinue(ctx context.Context, reply ai.AssistantMessage, err error) bool {
+	return err == nil && ctx.Err() == nil && s.writeErr == nil &&
+		!s.stopped && reply.StopReason == ai.StopNormal && s.agent.HasQueuedMessages()
+}
+
+func (s *AgentSession) run(ctx context.Context, start func(context.Context) (ai.AssistantMessage, error)) (ai.AssistantMessage, error) {
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.mu.Unlock()
 		return ai.AssistantMessage{}, agent.ErrBusy
 	}
-	defer s.runMu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	s.cancel = cancel
 	s.writeErr = nil
-	reply, err := start()
-	if s.writeErr != nil {
-		return reply, errors.Join(s.writeErr, s.agent.ReplaceMessages(s.session.Messages()))
+	s.stopped = false
+	s.mu.Unlock()
+	defer cancel()
+
+	reply, err := start(ctx)
+	s.mu.Lock()
+	for s.shouldContinue(ctx, reply, err) {
+		s.mu.Unlock()
+		next, nextErr := s.agent.Continue(ctx)
+		s.mu.Lock()
+		if nextErr == agent.ErrNoQueuedMessage && next.StopReason == "" {
+			continue
+		}
+		if next.StopReason != "" {
+			reply = next
+		}
+		err = nextErr
 	}
+	if s.writeErr != nil {
+		err = errors.Join(s.writeErr, s.agent.ReplaceMessages(s.session.Messages()))
+	} else if err == nil {
+		err = ctx.Err()
+	}
+	s.cancel = nil
+	s.mu.Unlock()
 	return reply, err
 }
 
@@ -141,18 +175,46 @@ func (s *AgentSession) expand(content []ai.UserContent) []ai.UserContent {
 }
 
 func (s *AgentSession) Prompt(ctx context.Context, content ...ai.UserContent) (ai.AssistantMessage, error) {
-	return s.run(func() (ai.AssistantMessage, error) { return s.agent.Prompt(ctx, s.expand(content)...) })
+	return s.run(ctx, func(ctx context.Context) (ai.AssistantMessage, error) {
+		return s.agent.Prompt(ctx, s.expand(content)...)
+	})
 }
 
 func (s *AgentSession) Continue(ctx context.Context) (ai.AssistantMessage, error) {
-	return s.run(func() (ai.AssistantMessage, error) { return s.agent.Continue(ctx) })
+	return s.run(ctx, s.agent.Continue)
 }
 
-func (s *AgentSession) Abort()                             { s.agent.Abort() }
-func (s *AgentSession) Steer(content ...ai.UserContent)    { s.agent.Steer(s.expand(content)...) }
-func (s *AgentSession) FollowUp(content ...ai.UserContent) { s.agent.FollowUp(s.expand(content)...) }
-func (s *AgentSession) ClearQueues()                       { s.agent.ClearQueues() }
-func (s *AgentSession) State() agent.State                 { return s.agent.State() }
+func (s *AgentSession) Abort() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+func (s *AgentSession) Steer(content ...ai.UserContent) {
+	content = s.expand(content)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agent.Steer(content...)
+}
+
+func (s *AgentSession) FollowUp(content ...ai.UserContent) {
+	content = s.expand(content)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agent.FollowUp(content...)
+}
+
+func (s *AgentSession) ClearQueues() { s.agent.ClearQueues() }
+
+func (s *AgentSession) State() agent.State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.agent.State()
+	state.IsRunning = s.cancel != nil
+	return state
+}
 
 func (s *AgentSession) Subscribe(listener func(Event)) func() {
 	return s.agent.Subscribe(func(event agent.Event) { listener(event) })
