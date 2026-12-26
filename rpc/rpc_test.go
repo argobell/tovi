@@ -337,3 +337,203 @@ func TestInterrupt(t *testing.T) {
 		t.Fatalf("interrupt: %v", err)
 	}
 }
+
+func (c client) request(cmd string, ok bool) {
+	c.t.Helper()
+	c.send(cmd)
+	req := parseCommand([]byte(cmd))
+	var reply response
+	if err := json.Unmarshal([]byte(c.read("response")), &reply); err != nil {
+		c.t.Fatal(err)
+	}
+	if reply.ID == nil || *reply.ID != *req.ID || reply.Command != req.Type || reply.Success != ok || (reply.Error == "") != ok {
+		c.t.Fatalf("command %s: %+v", cmd, reply)
+	}
+}
+
+func TestQueueControl(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("first"), answer("second")}}
+	c := connect(t, newSession(t, p, nil))
+	c.request(`{"type":"continue","id":"empty"}`, false)
+	c.request(`{"type":"steer","id":"bad","message":" "}`, false)
+	c.request(`{"type":"follow_up","id":"bad","message":"ok","images":[{}]}`, false)
+	c.request(`{"type":"steer","id":"a","message":"ignore"}`, true)
+	c.request(`{"type":"follow_up","id":"b","message":"ignore"}`, true)
+	c.request(`{"type":"continue","id":"still-empty"}`, false)
+	c.send(`{"type":"get_state"}`)
+	c.read("response", `"isRunning":false`, `"messageCount":0`, `"pendingSteering":1`, `"pendingFollowUp":1`)
+	c.request(`{"type":"clear_queue","id":"clear"}`, true)
+	c.request(`{"type":"clear_queue","id":"again"}`, true)
+	c.send(`{"type":"get_state"}`)
+	c.read("response", `"pendingSteering":0`, `"pendingFollowUp":0`)
+	c.request(`{"type":"prompt","id":"p","message":"start"}`, true)
+	c.readRun("start", "first")
+	c.read("agent_settled", `"aborted":false`)
+	c.request(`{"type":"continue","id":"none"}`, false)
+	c.request(`{"type":"follow_up","id":"later","message":"next"}`, true)
+	c.send(`{"type":"get_messages"}`)
+	if line := c.read("response", `"text":"first"`); strings.Contains(line, "next") {
+		t.Fatal(line)
+	}
+	c.request(`{"type":"continue","id":"resume"}`, true)
+	c.readRun("next", "second")
+	c.read("agent_settled", `"aborted":false`)
+	if len(p.Calls) != 2 || len(p.Calls[1].Messages) != 3 {
+		t.Fatal(p.Calls)
+	}
+}
+
+func (c client) readRun(user, assistant string) {
+	c.t.Helper()
+	c.read("agent_start")
+	c.read("turn_start")
+	c.read("message_start")
+	c.read("message_end", `"text":"`+user+`"`)
+	c.read("message_start")
+	c.read("message_update")
+	c.read("message_end", `"text":"`+assistant+`"`)
+	c.read("turn_end")
+	c.read("agent_end")
+}
+
+func TestLateFollowUp(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("first"), answer("second")}}
+		s := newSession(t, p, nil)
+		c := connect(t, s)
+		c.request(`{"type":"prompt","id":"p","message":"start"}`, true)
+		c.read("agent_start")
+		func() {
+			release := make(chan struct{})
+			defer close(release)
+			unsubscribe := s.Subscribe(func(e coding.Event) {
+				if e.Type() == agent.AgentEnd {
+					<-release
+				}
+			})
+			defer unsubscribe()
+			for _, kind := range strings.Fields("turn_start message_start message_end message_start message_update message_end turn_end agent_end") {
+				c.read(kind)
+			}
+			c.request(`{"type":"follow_up","id":"a","message":"next"}`, true)
+			c.request(`{"type":"continue","id":"busy"}`, false)
+			c.send(`{"type":"get_state"}`)
+			c.read("response", `"isRunning":true`, `"pendingFollowUp":1`)
+			if abort {
+				c.request(`{"type":"abort","id":"stop"}`, true)
+			}
+		}()
+		if abort {
+			c.read("agent_settled", `"aborted":true`)
+			c.send(`{"type":"get_state"}`)
+			c.read("response", `"isRunning":false`, `"pendingFollowUp":1`)
+			c.request(`{"type":"continue","id":"resume"}`, true)
+		}
+		c.readRun("next", "second")
+		c.read("agent_settled", `"aborted":false`)
+		c.send(`{"type":"get_state"}`)
+		c.read("response", `"messageCount":4`, `"pendingFollowUp":0`, `"isRunning":false`)
+	}
+}
+
+func TestClearAutomaticContinuation(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("first")}}
+	s := newSession(t, p, nil)
+	c := connect(t, s)
+	c.request(`{"type":"prompt","id":"p","message":"start"}`, true)
+	c.read("agent_start")
+	func() {
+		release := make(chan struct{})
+		defer close(release)
+		unsubscribe := s.Subscribe(func(e coding.Event) {
+			switch e.Type() {
+			case agent.AgentEnd:
+				s.FollowUp(ai.Text("discard"))
+			case agent.AgentStart:
+				<-release
+			}
+		})
+		defer unsubscribe()
+		for _, kind := range strings.Fields("turn_start message_start message_end message_start message_update message_end turn_end agent_end agent_start") {
+			c.read(kind)
+		}
+		c.request(`{"type":"clear_queue","id":"clear"}`, true)
+	}()
+	c.read("agent_end")
+	if line := c.read("agent_settled", `"aborted":false`); strings.Contains(line, `"error":`) {
+		t.Fatal(line)
+	}
+	c.send(`{"type":"get_state"}`)
+	if line := c.read("response", `"messageCount":2`, `"pendingFollowUp":0`); strings.Contains(line, `"errorMessage":`) {
+		t.Fatal(line)
+	}
+	c.request(`{"type":"continue","id":"empty"}`, false)
+}
+
+func TestQueueDuringTools(t *testing.T) {
+	tool := ai.NewAssistantMessage(ai.ToolCall{ID: "a", Name: "read", Arguments: []byte(`{"path":"missing"}`)})
+	tool.StopReason = ai.StopToolUse
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{
+		{Events: []ai.StreamEvent{ai.Start{}, ai.Done{Message: tool}}}, answer("one"), answer("two"), answer("three"),
+	}}
+	s := newSession(t, p, session.New(t.TempDir()))
+	c := connect(t, s)
+	c.request(`{"type":"prompt","id":"run","message":"start"}`, true)
+	c.read("agent_start")
+	release := make(chan struct{})
+	s.Subscribe(func(e coding.Event) {
+		if e.Type() == agent.ToolExecutionStart {
+			<-release
+		}
+	})
+	for _, kind := range strings.Fields("turn_start message_start message_end message_start message_end tool_execution_start") {
+		c.read(kind)
+	}
+	func() {
+		defer close(release)
+		c.request(`{"type":"follow_up","id":"drop","message":"discard"}`, true)
+		c.request(`{"type":"clear_queue","id":"clear"}`, true)
+		c.request(`{"type":"follow_up","id":"a","message":"last"}`, true)
+		c.request(`{"type":"steer","id":"b","message":"first"}`, true)
+		c.request(`{"type":"steer","id":"c","message":"second"}`, true)
+		c.send(`{"type":"get_state"}`)
+		c.read("response", `"pendingSteering":2`, `"pendingFollowUp":1`, `"messageCount":2`)
+	}()
+	for _, kind := range strings.Fields("tool_execution_end message_start message_end turn_end") {
+		c.read(kind)
+	}
+	for _, text := range []string{"first", "second", "last"} {
+		c.read("turn_start")
+		c.read("message_start")
+		c.read("message_end", `"text":"`+text+`"`)
+		for _, kind := range strings.Fields("message_start message_update message_end turn_end") {
+			c.read(kind)
+		}
+	}
+	c.read("agent_end")
+	c.read("agent_settled", `"aborted":false`)
+	if len(p.Calls) != 4 {
+		t.Fatal(p.Calls)
+	}
+}
+
+func TestContinueHistory(t *testing.T) {
+	for _, msg := range []ai.Message{
+		ai.NewUserMessage(ai.Text("start")),
+		ai.NewToolResultMessage("call", "read", ai.Text("done")),
+	} {
+		history := session.New(t.TempDir())
+		if _, err := history.AppendMessage(msg); err != nil {
+			t.Fatal(err)
+		}
+		p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("ok")}}
+		c := connect(t, newSession(t, p, history))
+		c.request(`{"type":"continue","id":"run"}`, true)
+		for _, kind := range strings.Fields("agent_start turn_start message_start message_update message_end turn_end agent_end agent_settled") {
+			c.read(kind)
+		}
+		if len(p.Calls) != 1 || len(p.Calls[0].Messages) != 1 {
+			t.Fatal(p.Calls)
+		}
+	}
+}

@@ -154,7 +154,12 @@ func (s *server) start(c command) error {
 				}
 			}
 		})
-		_, err := s.session.Prompt(s.ctx, ai.Text(c.Message))
+		var err error
+		if c.Type == "continue" {
+			_, err = s.session.Continue(s.ctx)
+		} else {
+			_, err = s.session.Prompt(s.ctx, ai.Text(c.Message))
+		}
 		unsubscribe()
 		done <- err
 	}()
@@ -179,15 +184,23 @@ func (s *server) handle(c command) error {
 		}
 		return s.send(c.reply(nil, c.parseErr.Error()))
 	}
-	switch c.Type {
-	case "prompt":
+	if c.Type == "prompt" || c.Type == "steer" || c.Type == "follow_up" {
 		if c.Images != nil && string(c.Images) != "null" {
 			return s.send(c.reply(nil, "image input is not supported"))
 		}
 		if strings.TrimSpace(c.Message) == "" {
 			return s.send(c.reply(nil, "missing message"))
 		}
+	}
+	switch c.Type {
+	case "prompt", "continue":
 		return s.start(c)
+	case "steer":
+		s.session.Steer(ai.Text(c.Message))
+	case "follow_up":
+		s.session.FollowUp(ai.Text(c.Message))
+	case "clear_queue":
+		s.session.ClearQueues()
 	case "abort":
 		s.session.Abort()
 	case "get_state":

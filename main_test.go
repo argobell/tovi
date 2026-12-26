@@ -159,11 +159,30 @@ func TestRPCProcess(t *testing.T) {
 	if line := read("response"); !strings.Contains(line, `"id":"a"`) || !strings.Contains(line, `"success":true`) {
 		t.Fatal(line)
 	}
-	for _, kind := range strings.Fields("agent_start turn_start message_start message_end message_start message_update message_end turn_end agent_end agent_settled") {
+	events := strings.Fields("agent_start turn_start message_start message_end message_start message_update message_end turn_end agent_end agent_settled")
+	for _, kind := range events {
 		read(kind)
 	}
 	send(`{"id":"b","type":"get_messages"}`)
 	if line := read("response"); !strings.Contains(line, `"id":"b"`) || !strings.Contains(line, `"text":"hello"`) {
+		t.Fatal(line)
+	}
+	for _, cmd := range []string{
+		`{"type":"steer","message":"discard"}`,
+		`{"type":"clear_queue"}`,
+		`{"type":"follow_up","message":"next"}`,
+		`{"type":"continue"}`,
+	} {
+		send(cmd)
+		if line := read("response"); !strings.Contains(line, `"success":true`) {
+			t.Fatal(line)
+		}
+	}
+	for _, kind := range events {
+		read(kind)
+	}
+	send(`{"type":"get_messages"}`)
+	if line := read("response"); !strings.Contains(line, `"text":"next"`) || strings.Contains(line, "discard") {
 		t.Fatal(line)
 	}
 	in.Close()
