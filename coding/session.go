@@ -31,10 +31,6 @@ type Config struct {
 	ProjectInstructions []ProjectInstruction
 }
 
-type Event interface {
-	Type() agent.EventType
-}
-
 type AgentSession struct {
 	agent     *agent.Agent
 	session   *session.Session

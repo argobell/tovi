@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -15,7 +17,11 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
 
+	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
+	"github.com/argobell/tovi/coding"
+	"github.com/argobell/tovi/coding/tools"
+	"github.com/argobell/tovi/rpc"
 )
 
 const version = "0.0.2"
@@ -41,6 +47,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		Short: "Tovi — A minimal coding agent for your terminal.",
 		Example: `  tovi -p "Explain this project"
   tovi --mode json "Review the changes"
+  tovi --mode rpc --tools read
   tovi -p --tools read,edit "Fix the typo in README.md"
   tovi -p --provider deepseek --model deepseek-flash "Fix the tests"
   git diff | tovi "Write a commit message"`,
@@ -48,47 +55,61 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if mode != "text" && mode != "json" {
-				return fmt.Errorf("unknown mode %q\nAvailable modes: text, json.", mode)
-			}
 			selected, err := selectTools(names, noTools)
 			if err != nil {
 				return err
 			}
-			noArgs := len(args) == 0 && cmd.Flags().NFlag() == 0
-			if isTerminal(in) {
-				if !printMode && !cmd.Flags().Changed("mode") && isTerminal(out) && len(args) > 0 {
-					return errors.New("use --print or --mode to run a prompt")
+			var prompt string
+			switch mode {
+			case "text", "json":
+				noArgs := len(args) == 0 && cmd.Flags().NFlag() == 0
+				if isTerminal(in) {
+					if !printMode && !cmd.Flags().Changed("mode") && isTerminal(out) && len(args) > 0 {
+						return errors.New("use --print or --mode to run a prompt")
+					}
+				} else {
+					input, err := readInput(cmd.Context(), in)
+					if err != nil {
+						exitCode = 1
+						return err
+					}
+					if input != "" {
+						args = append([]string{input}, args...)
+					}
 				}
-			} else {
-				input, err := readInput(cmd.Context(), in)
-				if err != nil {
-					exitCode = 1
-					return err
+				prompt = strings.Join(args, "\n\n")
+				if strings.TrimSpace(prompt) == "" {
+					if noArgs {
+						return cmd.Help()
+					}
+					return errors.New("missing prompt")
 				}
-				if input != "" {
-					args = append([]string{input}, args...)
+			case "rpc":
+				if printMode || len(args) != 0 {
+					return errors.New("--mode rpc cannot be used with --print or a prompt")
 				}
+			default:
+				return fmt.Errorf("unknown mode %q\nAvailable modes: text, json, rpc.", mode)
 			}
-			prompt := strings.Join(args, "\n\n")
-			if strings.TrimSpace(prompt) == "" {
-				if noArgs {
-					return cmd.Help()
-				}
-				return errors.New("missing prompt")
-			}
-			config, err := printConfig(model, selected)
+			config, err := sessionConfig(model, selected)
 			if err != nil {
 				return err
 			}
 			exitCode = 1
+			if mode == "rpc" {
+				s, err := newSession(config)
+				if err != nil {
+					return err
+				}
+				return rpc.Run(cmd.Context(), s, in, out)
+			}
 			return runPrint(cmd.Context(), config, prompt, mode, out)
 		},
 	}
 	flags := cmd.Flags()
 	flags.SortFlags = false
 	flags.BoolVarP(&printMode, "print", "p", false, "Run a prompt and exit")
-	flags.StringVar(&mode, "mode", "text", "Output mode (text, json)")
+	flags.StringVar(&mode, "mode", "text", "Output mode (text, json, rpc)")
 	flags.StringVar(&model.Provider, "provider", cmp.Or(os.Getenv("TOVI_PROVIDER"), "openai"), "Model provider (openai, deepseek)")
 	flags.StringVar(&model.ID, "model", os.Getenv("TOVI_MODEL"), "Model to use")
 	flags.StringSliceVarP(&names, "tools", "t", nil, "Select tools to use")
@@ -126,4 +147,64 @@ func showHelp(cmd *cobra.Command, _ []string) {
 		fmt.Fprintf(out, "  %s--%-19s%s\n", short, f.Name+values[f.Name], f.Usage)
 	})
 	fmt.Fprintf(out, "\nExamples:\n%s\n", cmd.Example)
+}
+
+func sessionConfig(model ai.Model, selected []agent.Tool) (coding.Config, error) {
+	providers := map[string]func() (ai.OpenAIConfig, error){
+		"openai":   ai.OpenAIConfigFromEnv,
+		"deepseek": ai.DeepSeekConfigFromEnv,
+	}
+	fromEnv := providers[model.Provider]
+	if fromEnv == nil {
+		return coding.Config{}, fmt.Errorf("unknown provider %q\nAvailable providers: openai, deepseek.", model.Provider)
+	}
+	if strings.TrimSpace(model.ID) == "" {
+		return coding.Config{}, errors.New("no model specified\nSet TOVI_MODEL or use --model <id>.")
+	}
+	config, err := fromEnv()
+	if err != nil {
+		return coding.Config{}, err
+	}
+	return coding.Config{
+		Provider: ai.NewOpenAI(config, nil),
+		Model:    model,
+		Tools:    selected,
+	}, nil
+}
+
+func selectTools(names []string, disabled bool) ([]agent.Tool, error) {
+	switch {
+	case disabled:
+		return []agent.Tool{}, nil
+	case names == nil:
+		return nil, nil
+	case len(names) == 0:
+		return nil, errors.New("--tools requires at least one tool")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	available := tools.Default(cwd)
+	if runtime.GOOS == "windows" {
+		available = append(available, tools.PowerShell(cwd))
+	}
+	choices := make([]string, len(available))
+	for i, tool := range available {
+		choices[i] = tool.Definition().Name
+	}
+	selected := make([]agent.Tool, len(names))
+	for i, name := range names {
+		name = strings.TrimSpace(name)
+		j := slices.Index(choices, name)
+		if j < 0 {
+			return nil, fmt.Errorf("unknown tool %q\nAvailable tools: %s.", name, strings.Join(choices, ", "))
+		}
+		if available[j] == nil {
+			return nil, fmt.Errorf("duplicate tool %q", name)
+		}
+		selected[i] = available[j]
+		available[j] = nil
+	}
+	return selected, nil
 }

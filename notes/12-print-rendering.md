@@ -107,7 +107,7 @@ Press Ctrl+C once to request cancellation and again to force an exit.
 ## Build and test
 
 ```sh
-go test -v . ./internal/jsonl -run 'Print|MarshalEvent|MessageUpdate'
+go test -v . ./coding -run 'Print|MarshalEvent|MessageUpdate'
 make check
 go test -race -count=1 ./...
 ```

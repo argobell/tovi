@@ -1,4 +1,4 @@
-package jsonl
+package coding
 
 import (
 	"encoding/json/v2"
@@ -8,8 +8,11 @@ import (
 
 	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
-	"github.com/argobell/tovi/coding"
 )
+
+type Event interface {
+	Type() agent.EventType
+}
 
 func deref(v any) any {
 	p := reflect.Indirect(reflect.ValueOf(v))
@@ -19,7 +22,7 @@ func deref(v any) any {
 	return p.Interface()
 }
 
-func MarshalEvent(event coding.Event) ([]byte, error) {
+func MarshalEvent(event Event) ([]byte, error) {
 	switch e := deref(event).(type) {
 	case agent.AgentStartEvent, agent.TurnStartEvent, agent.MessageEndEvent, agent.ToolExecutionStartEvent:
 		return json.Marshal(e)

@@ -70,6 +70,12 @@ tovi --mode json --tools read "Explain this project" > events.jsonl
 
 Event logs can contain prompts, model reasoning, file contents and images. Review them before sharing. Run `tovi --help` for all options.
 
+Use [RPC mode](notes/13a-rpc-foundation.md) to send multiple prompts, inspect the conversation, or cancel a running task from another program.
+
+```sh
+tovi --mode rpc --tools read
+```
+
 ## Go SDK
 
 Add Tovi to an existing Go module.
