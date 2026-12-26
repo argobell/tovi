@@ -70,7 +70,7 @@ tovi --mode json --tools read "解释这个项目的工作原理" > events.jsonl
 
 事件日志可能包含输入、模型返回的思考内容、文件正文和图片。分享前请检查内容。运行 `tovi --help` 查看所有选项。
 
-通过 [RPC 模式](notes/13a-rpc-foundation.md)，其他程序可以在同一会话中连续提问、查询历史消息或中断正在执行的任务。
+通过 [RPC 模式](notes/13a-rpc-foundation.md)，其他程序可以在同一会话中连续提问，还可以[调整下一轮的方向、追加任务或在取消后继续执行](notes/13b-rpc-agent-control.md)。
 
 ```sh
 tovi --mode rpc --tools read
