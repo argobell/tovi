@@ -547,3 +547,31 @@ func TestClearAutomaticContinuation(t *testing.T) {
 		t.Fatal("explicit continuation requires queued input")
 	}
 }
+
+func TestTakeAutomaticContinuation(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("last reply")}}
+	s := newSession(t, coding.Config{Provider: p})
+	starts := 0
+	s.Subscribe(func(e coding.Event) {
+		switch e.Type() {
+		case agent.AgentStart:
+			starts++
+			if starts == 2 {
+				before := s.QueuedMessages()
+				q := s.TakeQueuedMessages()
+				if len(q.Steering) != 1 || len(q.FollowUp) != 1 || !reflect.DeepEqual(before, q) {
+					t.Fatal(before, q)
+				}
+			}
+		case agent.AgentEnd:
+			if starts == 1 {
+				s.Steer(ai.Text("steer"))
+				s.FollowUp(ai.Text("later"))
+			}
+		}
+	})
+	reply, err := s.Prompt(t.Context(), ai.Text("start"))
+	if err != nil || starts != 2 || reply.Text() != "last reply" || len(p.Calls) != 1 || len(s.State().Messages) != 2 {
+		t.Fatal(reply, err, starts)
+	}
+}

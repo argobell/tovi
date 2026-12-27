@@ -206,6 +206,18 @@ func (s *AgentSession) FollowUp(content ...ai.UserContent) {
 	s.agent.FollowUp(content...)
 }
 
+func (s *AgentSession) QueuedMessages() agent.QueuedMessages {
+	return s.agent.QueuedMessages()
+}
+
+func (s *AgentSession) TakeQueuedMessages() agent.QueuedMessages {
+	return s.agent.TakeQueuedMessages()
+}
+
+func (s *AgentSession) TakeQueuedText() ([]string, bool) {
+	return s.agent.TakeQueuedText()
+}
+
 func (s *AgentSession) ClearQueues() { s.agent.ClearQueues() }
 
 func (s *AgentSession) State() agent.State {
