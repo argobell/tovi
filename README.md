@@ -16,7 +16,7 @@
   · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Tovi can read files, edit code, and run shell commands. Give it a task or pipe in some context. By default, only the final reply goes to stdout.
+Tovi can read files, edit code, and run shell commands. Start a conversation in your terminal or pipe in context for a single reply.
 
 ```sh
 git diff | tovi --no-tools "Write a commit message"
@@ -39,12 +39,16 @@ By default, Tovi can read and write files and run Bash commands without asking f
 export TOVI_PROVIDER=deepseek
 export TOVI_MODEL=deepseek-flash
 
-tovi -p "Explain how this project works"
+tovi --tools read "Explain how this project works"
 ```
+
+The first prompt runs immediately. Ask a follow-up in the same session, or run `tovi` without a prompt to start with an empty editor.
 
 ## Usage
 
-Explore a codebase with read-only access.
+In the [interactive terminal](notes/14a-tui-foundation.md), press Enter to send, Shift+Enter or Ctrl+J for a new line, and Esc to interrupt. Press Ctrl+D to exit when the editor is empty and the agent is idle.
+
+Use `-p` for a single reply. Piping input or redirecting output also runs once.
 
 ```sh
 tovi -p --tools read "Where is authentication handled?"

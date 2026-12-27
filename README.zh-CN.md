@@ -16,7 +16,7 @@
   · <a href="README.md">English</a>
 </p>
 
-Tovi 可以读取文件、修改代码和执行命令。你可以直接交给它一个任务，也可以通过管道传入上下文。默认只将最终回答写入标准输出。
+Tovi 可以读取文件、修改代码和执行命令。你可以在终端里连续对话，也可以通过管道传入上下文，获取一次回复。
 
 ```sh
 git diff | tovi --no-tools "写一条提交信息"
@@ -39,12 +39,16 @@ Tovi 支持 OpenAI 和 DeepSeek。以 DeepSeek 为例，先在终端设置 `DEEP
 export TOVI_PROVIDER=deepseek
 export TOVI_MODEL=deepseek-flash
 
-tovi -p "解释这个项目的工作原理"
+tovi --tools read "解释这个项目的工作原理"
 ```
+
+启动后会立即发送第一条消息，你可以在同一会话中追问。直接运行 `tovi` 可以从空白编辑器开始。
 
 ## 用法
 
-只允许读取文件，了解代码结构。
+在[交互终端](notes/14a-tui-foundation.md)中，按 Enter 发送，Shift+Enter 或 Ctrl+J 换行，Esc 中断当前任务。任务结束且输入为空时，按 Ctrl+D 退出。
+
+使用 `-p` 单次执行。通过管道传入内容或重定向输出时，也只执行一次。
 
 ```sh
 tovi -p --tools read "项目在哪里处理身份验证？"
