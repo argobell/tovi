@@ -27,8 +27,7 @@ func testModel(t *testing.T, provider ai.Provider, prompt string) (*model, chan 
 	m := newModel(ctx, s, Options{Version: "0.0.3", Model: "demo", Prompt: prompt})
 	ch := make(chan tea.Msg, 16)
 	m.send = func(msg tea.Msg) { ch <- msg }
-	unsubscribe := s.Subscribe(m.event)
-	t.Cleanup(func() { cancel(); m.work.Wait(); unsubscribe() })
+	t.Cleanup(func() { cancel(); m.work.Wait() })
 	m.Init()
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m, ch
