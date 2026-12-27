@@ -1,70 +1,47 @@
-**Bring Tovi into your tools.**
+**Meet Tovi in your terminal.**
 
-Run Tovi as a subprocess, stream its replies, and steer the conversation
-from your own application. One process keeps the conversation open across
-requests.
+Start a conversation, watch tools run, and change direction while Tovi works.
 
 ## See it in action
 
-Tovi reads `go.mod` once. DeepSeek answers the first question with the Go
-version, then uses the same conversation to identify the CLI framework.
+![Tovi reads go.mod, takes a correction, then answers a queued question after an interruption](https://raw.githubusercontent.com/argobell/tovi/v0.0.4/assets/demo.gif)
 
-![Tovi reads go.mod, streams 1.27.5, then answers a queued follow-up with spf13/cobra](https://raw.githubusercontent.com/argobell/tovi/v0.0.3/assets/demo.gif)
+Tovi reads its own `go.mod` and names the three libraries behind the interface.
+We queue a follow-up, interrupt the current task, then press Enter to get the answer.
+The demo replays a real DeepSeek session with slower timing and shortcut labels.
 
-The demo replays selected JSONL events from a real session at a slower pace.
-Each `message_update` shows a text fragment, and `message_end` shows the full reply.
+## Try it
 
-## RPC mode
-
-With a [provider configured](https://github.com/argobell/tovi/blob/v0.0.3/README.md#quick-start),
-start Tovi in a Go project.
+[Configure a provider](https://github.com/argobell/tovi/blob/v0.0.4/README.md#quick-start)
+and run this in a Go project. Only the read tool is enabled.
 
 ```sh
-tovi --mode rpc --tools read
+tovi --tools read "Read go.mod. What powers this project?"
 ```
 
-Tovi waits for input. Paste this line into the same terminal.
+- Press **Enter** while Tovi works to steer the next turn. **Alt+Enter** queues a separate task.
+- Press **Esc** to interrupt. Press **Enter** with an empty editor to continue pending work, or **Alt+Up** to edit it.
+- Click a tool summary to see its result. **Ctrl+O** toggles all tool details and **Ctrl+T** toggles thinking.
+- Press **Ctrl+/** for keyboard help. When idle, press **Ctrl+D** with an empty editor to return to the shell with a readable transcript.
 
-```json
-{"id":"1","type":"prompt","message":"Read go.mod. Which Go version is required? Version only."}
-```
+See [Agent control](https://github.com/argobell/tovi/blob/v0.0.4/notes/14d-agent-control.md) for queue recovery and Windows shortcuts.
 
-The response with ID `1` confirms that the task started. Watch
-`message_update` for text deltas and `message_end` for complete messages.
-After `agent_settled`, queue a question and run it with `continue`.
+## Upgrading from v0.0.3
 
-```jsonl
-{"id":"2","type":"follow_up","message":"Which CLI framework does it use? Name only."}
-{"id":"3","type":"continue"}
-```
+In an interactive terminal, `tovi "prompt"` now sends the prompt immediately
+and stays open for follow-ups. Use `tovi -p "prompt"` for a single reply.
+Pipes, explicit text and JSON modes, and RPC keep their previous behavior.
 
-See the [RPC protocol and Python example](https://github.com/argobell/tovi/blob/v0.0.3/notes/13a-rpc-foundation.md)
-for request IDs, events, and process shutdown.
-
-## Agent control
-
-- Use `steer` to change the next step or `follow_up` to queue a separate task.
-- Inspect pending counts with `get_state` and completed messages with `get_messages`.
-- Use `abort` to interrupt a task and `clear_queue` to discard waiting messages.
-
-A task can pick up [late messages](https://github.com/argobell/tovi/blob/v0.0.3/notes/13b-rpc-agent-control.md)
-after `agent_end`. Wait for `agent_settled` before starting the next task.
-
-## Go SDK
-
-- Serve an existing `AgentSession` with `rpc.Run` or encode compact events with `coding.MarshalEvent`.
-- Check both queues with `Agent.HasQueuedMessages()` without copying history.
-  After an assistant reply, an explicit `Continue` with no queued input returns `agent.ErrNoQueuedMessage`.
-
-## Upgrade
+Release binaries for macOS, Linux, and Windows now omit debug information.
+Run `make build` locally to keep debug information.
 
 ```sh
-go install github.com/argobell/tovi@v0.0.3
+go install github.com/argobell/tovi@v0.0.4
 ```
 
-Or download a binary for macOS, Linux, or Windows below.
+Or download a binary for your platform below.
 
-[Full changelog](https://github.com/argobell/tovi/compare/v0.0.2...v0.0.3)
+[Full changelog](https://github.com/argobell/tovi/compare/v0.0.3...v0.0.4)
 
 ---
 
@@ -73,13 +50,61 @@ Or download a binary for macOS, Linux, or Windows below.
 
 Keep these notices with any copies you distribute.
 
-#### Tovi and libyaml
+#### MIT License for Tovi, libyaml and terminal dependencies
 
 ```text
 MIT License
 
 Copyright (c) 2026 argobell
 Copyright 2006-2010 Kirill Simonov
+
+charm.land/bubbles/v2 v2.2.2
+Copyright (c) 2020-2026 Charmbracelet, Inc.
+
+charm.land/bubbletea/v2 v2.4.1
+Copyright (c) 2020-2026 Charmbracelet, Inc.
+
+charm.land/lipgloss/v2 v2.1.1
+Copyright (c) 2021-2026 Charmbracelet, Inc.
+
+github.com/charmbracelet/colorprofile v0.4.3
+Copyright (c) 2020-2024 Charmbracelet, Inc
+
+github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94
+Copyright (c) 2025 Charmbracelet, Inc
+
+github.com/charmbracelet/x/ansi v0.12.0
+Copyright (c) 2023 Charmbracelet, Inc.
+
+github.com/charmbracelet/x/term v0.2.2
+Copyright (c) 2023 Charmbracelet, Inc.
+
+github.com/charmbracelet/x/termios v0.1.1
+Copyright (c) 2023 Charmbracelet, Inc.
+
+github.com/charmbracelet/x/windows v0.2.2
+Copyright (c) 2023 Charmbracelet, Inc.
+
+github.com/clipperhouse/displaywidth v0.11.0
+Copyright (c) 2025 Matt Sherman
+
+github.com/clipperhouse/uax29/v2 v2.7.0
+Copyright (c) 2020 Matt Sherman
+
+github.com/lucasb-eyer/go-colorful v1.4.1
+Copyright (c) 2013 Lucas Beyer
+
+github.com/mattn/go-runewidth v0.0.31
+Copyright (c) 2016 Yasuhiro Matsumoto
+
+github.com/muesli/cancelreader v0.2.2
+Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser
+
+github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06
+Copyright (c) 2019 Oliver Kuederle
+
+github.com/xo/terminfo v1.0.0
+Copyright (c) 2016 Anmol Sethi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -126,7 +151,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### Go 1.27.5, including vendored Go packages, golang.org/x/sys v0.51.0 and golang.org/x/term v0.49.0
+#### Go 1.27.5, including vendored Go packages, golang.org/x/sync v0.22.0, golang.org/x/sys v0.51.0 and golang.org/x/term v0.49.0
 
 ```text
 Copyright 2009 The Go Authors.
@@ -142,6 +167,70 @@ copyright notice, this list of conditions and the following disclaimer
 in the documentation and/or other materials provided with the
 distribution.
    * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+#### github.com/atotto/clipboard v0.1.4
+
+```text
+Copyright (c) 2013 Ato Araki. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of @atotto. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+#### github.com/bits-and-blooms/bitset v1.24.6
+
+```text
+Copyright (c) 2014 the bitset authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
 contributors may be used to endorse or promote products derived from
 this software without specific prior written permission.
 
@@ -189,6 +278,52 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+#### Unicode data for terminal text layout
+
+```text
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
 ```
 
 #### go.yaml.in/yaml/v4 v4.0.0
