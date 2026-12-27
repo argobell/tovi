@@ -153,11 +153,28 @@ func (s *AgentSession) Diagnostics() []resources.Diagnostic {
 	return s.resources.Diagnostics()
 }
 
+type literalText struct{ ai.TextContent }
+
+func LiteralText(text string) ai.UserContent { return literalText{ai.Text(text)} }
+
 func (s *AgentSession) expand(content []ai.UserContent) []ai.UserContent {
 	if len(content) == 0 {
 		return content
 	}
 	block := content[0]
+	copied := false
+	replace := func(i int, text ai.TextContent) {
+		if !copied {
+			content = slices.Clone(content)
+			copied = true
+		}
+		content[i] = text
+	}
+	for i, part := range content {
+		if literal, ok := part.(literalText); ok {
+			replace(i, literal.TextContent)
+		}
+	}
 	if ptr, ok := block.(*ai.TextContent); ok && ptr != nil {
 		block = *ptr
 	}
@@ -166,12 +183,10 @@ func (s *AgentSession) expand(content []ai.UserContent) []ai.UserContent {
 		return content
 	}
 	text, err := s.resources.Expand(first.Text)
-	if err != nil || text == first.Text {
-		return content
+	if err == nil && text != first.Text {
+		replace(0, ai.Text(text))
 	}
-	out := slices.Clone(content)
-	out[0] = ai.Text(text)
-	return out
+	return content
 }
 
 func (s *AgentSession) Prompt(ctx context.Context, content ...ai.UserContent) (ai.AssistantMessage, error) {
