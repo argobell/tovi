@@ -50,6 +50,8 @@ In the [interactive terminal](notes/14a-tui-foundation.md), press Enter to send,
 
 [Replies stream as they arrive](notes/14b-conversation.md). Scroll with the mouse wheel or PageUp and PageDown. Press Ctrl+End to follow new output again. Click a thinking header to toggle that reply, or press Ctrl+T to toggle all thinking blocks. The footer shows total input and output tokens for the session.
 
+Click a [tool summary](notes/14c-tool-rendering.md) to inspect its result. Ctrl+O toggles all tool details. Shell commands show the last five lines while running and the last ten on failure.
+
 Use `-p` for a single reply. Piping input or redirecting output also runs once.
 
 ```sh
