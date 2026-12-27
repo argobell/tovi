@@ -78,7 +78,13 @@ const (
 
 type position struct{ item, part, line, cell int }
 
+type tail struct {
+	row, offset, line int
+	code              bool
+}
+
 type transcript struct {
+	tail      tail
 	entries   []entry
 	live      entry
 	base      int
@@ -104,6 +110,7 @@ func (m *model) add(e entry) {
 		t.entries = append(t.entries, t.live)
 	}
 	t.live = entry{expanded: t.expandAll}
+	t.tail = tail{}
 	t.base = len(t.rows)
 }
 
@@ -111,11 +118,25 @@ func (m *model) show(e entry) {
 	t := &m.transcript
 	e.thinking = clean(e.thinking)
 	e.expanded = t.live.expanded
-	e.text = clean(e.text)
-	t.rows = t.rows[:t.base]
-	t.positions = t.positions[:t.base]
-	if m.width > 0 {
-		m.renderEntry(len(t.entries), e)
+	start := t.tail
+	if start.offset > 0 && e.role == ai.Assistant &&
+		e.thinking == t.live.thinking && e.elapsed == t.live.elapsed &&
+		strings.HasPrefix(e.text, t.live.text[:start.offset]) {
+		rest := e.text[start.offset:]
+		if cleaned := clean(rest); cleaned != rest {
+			e.text = e.text[:start.offset] + cleaned
+		}
+		t.rows = t.rows[:start.row]
+		t.positions = t.positions[:start.row]
+		m.renderBody(len(t.entries), e, "  ", start)
+	} else {
+		e.text = clean(e.text)
+		t.rows = t.rows[:t.base]
+		t.positions = t.positions[:t.base]
+		t.tail = tail{}
+		if m.width > 0 {
+			m.renderEntry(len(t.entries), e)
+		}
 	}
 	t.live = e
 }
@@ -157,6 +178,7 @@ func (m *model) reflow() {
 		m.renderEntry(i, e)
 	}
 	t.base = len(t.rows)
+	t.tail = tail{}
 	m.renderEntry(len(t.entries), t.live)
 }
 
@@ -202,14 +224,28 @@ func (m *model) renderEntry(index int, e entry) {
 	default:
 		prefix = s.failure.Render("! ")
 	}
-	code := false
-	for i, line := range strings.Split(strings.TrimSuffix(e.text, "\n"), "\n") {
-		line = strings.ReplaceAll(line, "\t", "    ")
+	m.renderBody(index, e, prefix, tail{})
+}
+
+func (m *model) renderBody(index int, e entry, prefix string, start tail) {
+	t := &m.transcript
+	for rest := e.text[start.offset:]; rest != ""; {
+		raw, next, complete := strings.Cut(rest, "\n")
+		line := strings.ReplaceAll(raw, "\t", "    ")
 		if e.role == ai.Assistant {
-			line = s.markdown(line, &code)
+			line = m.styles.markdown(line, &start.code)
 		}
-		t.appendLine(index, messageBody, i, prefix+line)
-		prefix = "  "
+		t.appendLine(index, messageBody, start.line, prefix+line)
+		if !complete {
+			break
+		}
+		start.line++
+		start.offset += len(raw) + 1
+		start.row = len(t.rows)
+		if index == len(t.entries) && e.role == ai.Assistant {
+			t.tail = start
+		}
+		prefix, rest = "  ", next
 	}
 }
 

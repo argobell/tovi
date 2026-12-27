@@ -396,3 +396,47 @@ func TestThinkingBeforeFirstReply(t *testing.T) {
 		}
 	}
 }
+
+func TestGrowingReply(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	reply := entry{role: ai.Assistant, thinking: "note", elapsed: time.Second}
+	m.Update(ctrl('t'))
+	for _, chunk := range []string{
+		"## Heading\n```go\n", "\tfmt.Print", "ln(\"**raw**\")\n", "```\n", "- **item**",
+		"\n\x1b]52;c;hide", "me\aOK\n", "中文 🦊",
+	} {
+		reply.text += chunk
+		m.Update(preview{reply})
+		got := m.View().Content
+		m.reflow()
+		if want := m.View().Content; got != want {
+			t.Fatalf("incremental layout changed after reflow for %q\n%s\n%s", chunk, got, want)
+		}
+	}
+	reply.text = "Final answer\ncorrected by provider"
+	m.Update(reply)
+	got := ansi.Strip(m.View().Content)
+	if !strings.Contains(got, "corrected by provider") || strings.Contains(got, "Heading") {
+		t.Fatal(got)
+	}
+}
+
+func BenchmarkGrowingReply(b *testing.B) {
+	s, err := coding.NewAgentSession(coding.Config{Model: ai.Model{ID: "demo"}, Provider: &ai.FakeProvider{}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	m := newModel(b.Context(), s, Options{})
+	m.resize(80, 24)
+	const line = "- **Check** `go.mod` before compiling the binary.\n"
+	text := strings.Repeat(line, 10100)
+	size := 10000 * len(line)
+	m.Update(preview{entry{role: ai.Assistant, text: text[:size]}})
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		i = (i + 1) % 100
+		m.Update(preview{entry{role: ai.Assistant, text: text[:size+i*len(line)]}})
+		_ = m.View()
+	}
+}
