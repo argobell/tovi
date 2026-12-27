@@ -36,7 +36,7 @@ func TestHelp(t *testing.T) {
 			"Usage:", "tovi [options] [prompt]", "Options:",
 			"-p, --print", "--mode <mode>", "Output mode (text, json, rpc)", "--provider <name>", "--model <id>",
 			"-t, --tools <names>", "Select tools to use", "--no-tools",
-			"-h, --help", "-v, --version", "Examples:", "--tools read,edit", "git diff | tovi",
+			"-h, --help", "-v, --version", "Examples:", "tovi \"Explain this project\"", "--tools read,edit", "git diff | tovi",
 		} {
 			var found bool
 			_, out, found = strings.Cut(out, text)

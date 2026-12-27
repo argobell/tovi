@@ -12,10 +12,6 @@ import (
 	"github.com/argobell/tovi/coding/session"
 )
 
-func newSession(config coding.Config) (*coding.AgentSession, error) {
-	return coding.NewAgentSession(config)
-}
-
 func readInput(ctx context.Context, in io.Reader) (string, error) {
 	var data []byte
 	var err error
@@ -32,11 +28,7 @@ func readInput(ctx context.Context, in io.Reader) (string, error) {
 	}
 }
 
-func runPrint(ctx context.Context, config coding.Config, prompt, mode string, out io.Writer) error {
-	s, err := newSession(config)
-	if err != nil {
-		return err
-	}
+func runPrint(ctx context.Context, s *coding.AgentSession, prompt, mode string, out io.Writer) error {
 	var writeErr error
 	if mode == "json" {
 		write := func(data []byte, err error) error {
