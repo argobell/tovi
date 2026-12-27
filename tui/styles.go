@@ -2,11 +2,9 @@ package tui
 
 import (
 	"cmp"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -15,7 +13,7 @@ import (
 )
 
 type styles struct {
-	code, heading, bold                                    lipgloss.Style
+	code, heading, bold, success                           lipgloss.Style
 	mark, leaf, prompt, muted, rule, tool, failure, branch lipgloss.Style
 	ascii                                                  bool
 	arrow, star, line, git, usage                          string
@@ -34,8 +32,9 @@ func (m *model) setStyles(dark bool) {
 		return s.Foreground(lipgloss.Color(day))
 	}
 	s := styles{
-		code: color("#FFC389", "#92460C"),
-		mark: color("#FF9A47", "#B85000"), leaf: color("#95C86D", "#467622"),
+		success: color("#9ED8AA", "#23763C"),
+		code:    color("#FFC389", "#92460C"),
+		mark:    color("#FF9A47", "#B85000"), leaf: color("#95C86D", "#467622"),
 		prompt: color("#FFAD75", "#A24300"), muted: color("#A1A4B3", "#606373"),
 		rule: color("#80583F", "#BE9479"), tool: color("#9EBFF7", "#265AA6"),
 		failure: color("#F39BA4", "#B12D40"), branch: color("#C1AFF9", "#6743AB"),
@@ -53,15 +52,10 @@ func (m *model) setStyles(dark bool) {
 	}
 	m.styles = s
 	m.reflow()
+	m.editor.lines = nil
 	m.editor.SetStyles(textarea.Styles{
 		Focused: textarea.StyleState{Prompt: s.prompt, Placeholder: s.muted, Selection: lipgloss.NewStyle().Reverse(true)},
 		Cursor:  textarea.CursorStyle{Shape: tea.CursorBar, Blink: true},
-	})
-	m.editor.SetPromptFunc(2, func(info textarea.PromptInfo) string {
-		if info.LineNumber == 0 {
-			return s.arrow + " "
-		}
-		return "  "
 	})
 }
 
@@ -85,19 +79,17 @@ func (s styles) header(width int, version string) []string {
 	return append(rows, version, s.muted.Render(tagline))
 }
 
-func (m *model) resize(w, h int) {
-	m.width, m.height = max(1, w), max(1, h)
-	m.reflow()
-	m.editor.MaxHeight = min(6, max(1, h-4))
-	m.editor.SetWidth(m.width - 2*m.padding())
-	m.editor.Model, _ = m.editor.Model.Update(nil)
-}
-
-func (m *model) padding() int {
-	if m.width >= 60 {
-		return 2
+func (s *styles) arrowFor(expanded bool) string {
+	if s.ascii {
+		if expanded {
+			return "v"
+		}
+		return ">"
 	}
-	return 0
+	if expanded {
+		return "▾"
+	}
+	return "▸"
 }
 
 func singleLine(text string) string {
@@ -143,78 +135,4 @@ func (m *model) status(width int) string {
 	}
 	left := s.muted.Render(path) + branch
 	return left + strings.Repeat(" ", space-ansi.StringWidth(left)) + right
-}
-
-func (m *model) layout() (height, footer int, rules, running bool) {
-	height = m.height - m.editor.Height()
-	footer = min(2, height)
-	height -= footer
-	rules = height >= 2
-	if rules {
-		height -= 2
-	}
-	running = m.cancel != nil && height > 0
-	if running {
-		height--
-	}
-	return
-}
-
-func (m *model) View() tea.View {
-	v := tea.View{AltScreen: true, MouseMode: tea.MouseModeCellMotion}
-	if m.width == 0 {
-		return v
-	}
-	s := m.styles
-	pad := m.padding()
-	w := m.width - 2*pad
-	h, footer, rules, running := m.layout()
-	var rule string
-	if rules {
-		rule = s.rule.Render(strings.Repeat(s.line, w))
-	}
-	lines := make([]string, h, m.height)
-	rows := m.transcript.rows
-	copy(lines, rows[m.transcript.top(h):])
-	if running {
-		activity := fmt.Sprintf("%s %s  %ds", s.prompt.Render(m.spinner.View()), cmp.Or(singleLine(m.tool), "Working"), int(time.Since(m.started).Seconds()))
-		lines = append(lines, activity)
-	}
-	if rule != "" {
-		lines = append(lines, rule)
-	}
-	offset := len(lines)
-	lines = append(lines, strings.Split(m.editor.View(), "\n")...)
-	if rule != "" {
-		lines = append(lines, rule)
-	}
-	if footer > 0 {
-		lines = append(lines, m.status(w))
-	}
-	if footer == 2 {
-		hint := "enter send"
-		if m.cancel != nil {
-			hint = "esc interrupt"
-		} else if len(hint+"    shift+enter newline") <= w {
-			hint += "    shift+enter newline"
-		}
-		if m.transcript.anchor != nil {
-			hint = "ctrl+end latest"
-		} else if len(hint+"    ctrl+t thinking") <= w {
-			hint += "    ctrl+t thinking"
-		}
-		if len(hint+"    ctrl+c clear") <= w {
-			hint += "    ctrl+c clear"
-		}
-		lines = append(lines, s.muted.Render(cmp.Or(m.notice, hint)))
-	}
-	margin := strings.Repeat(" ", pad)
-	for i, line := range lines {
-		lines[i] = margin + ansi.Truncate(line, w, "")
-	}
-	v.Content = strings.Join(lines, "\n")
-	v.Cursor = m.editor.Cursor()
-	v.Cursor.X = min(m.width-1, v.Cursor.X+pad)
-	v.Cursor.Y = min(m.height-1, v.Cursor.Y+offset)
-	return v
 }

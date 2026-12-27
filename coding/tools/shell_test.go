@@ -187,3 +187,18 @@ func TestCanceledShellRemovesLog(t *testing.T) {
 		t.Fatalf("canceled command: %v, logs: %v", err, logs)
 	}
 }
+
+func TestShellOutput(t *testing.T) {
+	const output = "one\n[exit status 7]\n\n"
+	for _, timedOut := range []bool{false, true} {
+		a := outputAccumulator{data: []byte(output), logErr: errors.New("disk full")}
+		result := a.result(7, timedOut, errors.New("exit status 7"))
+		var details ShellDetails
+		if err := json.Unmarshal(result.Details, &details); err != nil || details.ExitCode == nil || *details.ExitCode != 7 || details.TimedOut != timedOut || details.FullOutputError != "disk full" {
+			t.Fatalf("details %s: %v", result.Details, err)
+		}
+		if got := details.Output(result.Text()); got != output {
+			t.Fatalf("output %q", got)
+		}
+	}
+}

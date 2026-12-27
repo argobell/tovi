@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ func clean(text string) string {
 
 type entry struct {
 	role           ai.Role
+	tool           *tool
 	text, thinking string
 	expanded       bool
 	elapsed        time.Duration
@@ -43,15 +45,23 @@ func thought(block ai.AssistantContent) (ai.ThinkingContent, bool) {
 	return t, ok
 }
 
-func messageEntry(msg ai.Message) entry {
+type messages struct{ calls map[string]tool }
+
+func (s *messages) messageEntry(msg ai.Message) entry {
 	switch v := msg.(type) {
 	case *ai.AssistantMessage:
-		return messageEntry(*v)
+		return s.messageEntry(*v)
 	case *ai.ToolResultMessage:
-		return messageEntry(*v)
+		return s.messageEntry(*v)
 	case ai.ToolResultMessage:
-		return entry{role: ai.ToolResult, text: v.ToolName}
+		return s.toolResult(v)
 	case ai.AssistantMessage:
+		if calls := v.ToolCalls(); len(calls) > 0 {
+			s.calls = make(map[string]tool, len(calls))
+			for _, call := range calls {
+				s.calls[call.ID] = newTool(call)
+			}
+		}
 		e := entry{role: ai.Assistant, text: v.Text(), stop: v.StopReason}
 		if v.Usage != nil {
 			e.usage = new(*v.Usage)
@@ -74,26 +84,32 @@ const (
 	thinkingHeader
 	thinkingBody
 	messageBody
+	toolHeader
+	toolArg
+	toolLog
+	toolBody
 )
 
 type position struct{ item, part, line, cell int }
 
 type tail struct {
 	row, offset, line int
-	code              bool
+	fence             string
+	thinking          bool
 }
 
 type transcript struct {
-	tail      tail
-	entries   []entry
-	live      entry
-	base      int
-	rows      []string
-	positions []position
-	anchor    *position
-	view      viewport.Model
-	expandAll bool
-	usage     *ai.Usage
+	tail           tail
+	entries        []entry
+	live           entry
+	base           int
+	rows           []string
+	positions      []position
+	anchor         *position
+	view           viewport.Model
+	expandThinking bool
+	expandTools    bool
+	usage          *ai.Usage
 }
 
 func (m *model) add(e entry) {
@@ -106,55 +122,57 @@ func (m *model) add(e entry) {
 		t.usage.Output += e.usage.Output
 	}
 	m.show(e)
-	if t.live.text != "" || t.live.thinking != "" {
+	if t.live.text != "" || t.live.thinking != "" || t.live.tool != nil {
 		t.entries = append(t.entries, t.live)
 	}
-	t.live = entry{expanded: t.expandAll}
+	t.live = entry{expanded: t.expandThinking}
 	t.tail = tail{}
 	t.base = len(t.rows)
 }
 
 func (m *model) show(e entry) {
 	t := &m.transcript
-	e.thinking = clean(e.thinking)
 	e.expanded = t.live.expanded
-	start := t.tail
-	if start.offset > 0 && e.role == ai.Assistant &&
-		e.thinking == t.live.thinking && e.elapsed == t.live.elapsed &&
-		strings.HasPrefix(e.text, t.live.text[:start.offset]) {
-		rest := e.text[start.offset:]
-		if cleaned := clean(rest); cleaned != rest {
-			e.text = e.text[:start.offset] + cleaned
-		}
-		t.rows = t.rows[:start.row]
-		t.positions = t.positions[:start.row]
-		m.renderBody(len(t.entries), e, "  ", start)
-	} else {
-		e.text = clean(e.text)
-		t.rows = t.rows[:t.base]
-		t.positions = t.positions[:t.base]
-		t.tail = tail{}
-		if m.width > 0 {
-			m.renderEntry(len(t.entries), e)
-		}
+	if e.tool != nil && (t.live.tool == nil || t.live.tool.id != e.tool.id) {
+		e.expanded = t.expandTools
 	}
+	start := t.tail
+	text, old := &e.text, t.live.text
+	if start.thinking {
+		text, old = &e.thinking, t.live.thinking
+	}
+	if e.role == ai.Assistant && start.offset > 0 && e.elapsed == t.live.elapsed &&
+		(start.thinking || e.thinking == t.live.thinking) && strings.HasPrefix(*text, old[:start.offset]) {
+		rest := (*text)[start.offset:]
+		if cleaned := clean(rest); cleaned != rest {
+			*text = old[:start.offset] + cleaned
+		}
+		if start.thinking {
+			e.text = clean(e.text)
+		}
+		t.live = e
+		t.rows, t.positions = t.rows[:start.row], t.positions[:start.row]
+		m.renderBody(len(t.entries), e, start)
+		return
+	}
+	e.thinking = clean(e.thinking)
+	e.text = clean(e.text)
 	t.live = e
+	m.refreshLive()
 }
 
 func (t *transcript) plain() string {
 	var b strings.Builder
 	for _, e := range t.entries {
-		if e.text == "" {
+		if e.tool != nil {
+			e.writeTool(&b)
 			continue
 		}
-		switch e.role {
-		case ai.User:
-			b.WriteString("> ")
-		case ai.Assistant:
-		case ai.ToolResult:
-			b.WriteString("  Tool: ")
-		default:
+		if e.text == "" || (e.role != ai.User && e.role != ai.Assistant) {
 			continue
+		}
+		if e.role == ai.User {
+			b.WriteString("> ")
 		}
 		b.WriteString(strings.TrimRight(e.text, "\n"))
 		b.WriteByte('\n')
@@ -178,64 +196,68 @@ func (m *model) reflow() {
 		m.renderEntry(i, e)
 	}
 	t.base = len(t.rows)
-	t.tail = tail{}
-	m.renderEntry(len(t.entries), t.live)
+	m.refreshLive()
 }
 
 func (m *model) renderEntry(index int, e entry) {
+	if e.tool != nil {
+		m.renderTool(index, e)
+		return
+	}
 	if e.text == "" && e.thinking == "" {
 		return
 	}
 	s, t := &m.styles, &m.transcript
 	t.appendLine(index, spacer, 0, "")
 	if e.thinking != "" {
-		icon := "▸ "
-		if e.expanded {
-			icon = "▾ "
-		}
-		if s.ascii {
-			icon = "> "
-			if e.expanded {
-				icon = "v "
-			}
-		}
+		icon := s.arrowFor(e.expanded) + " "
 		label := "Thinking"
 		if e.elapsed > 0 {
 			label = fmt.Sprintf("Thought for %.1fs", e.elapsed.Seconds())
 		}
 		t.appendLine(index, thinkingHeader, 0, s.muted.Render(icon+label))
-		if e.expanded {
-			for i, line := range strings.Split(e.thinking, "\n") {
-				t.appendLine(index, thinkingBody, i, s.muted.Render("  "+line))
-			}
-		}
+	}
+	m.renderBody(index, e, tail{thinking: e.expanded && e.thinking != ""})
+}
+
+func (m *model) renderBody(index int, e entry, start tail) {
+	s := &m.styles
+	if start.thinking {
+		m.renderLines(index, e, "  ", start)
+		start = tail{}
 	}
 	if e.text == "" {
 		return
 	}
-	var prefix string
-	switch e.role {
-	case ai.User:
-		prefix = s.prompt.Render(s.arrow + " ")
-	case ai.Assistant:
-		prefix = s.prompt.Render(s.star + " ")
-	case ai.ToolResult:
-		prefix = s.tool.Render("  Tool  ")
-	default:
-		prefix = s.failure.Render("! ")
+	prefix := "  "
+	if start.offset == 0 {
+		switch e.role {
+		case ai.User:
+			prefix = s.prompt.Render(s.arrow + " ")
+		case ai.Assistant:
+			prefix = s.prompt.Render(s.star + " ")
+		default:
+			prefix = s.failure.Render("! ")
+		}
 	}
-	m.renderBody(index, e, prefix, tail{})
+	m.renderLines(index, e, prefix, start)
 }
 
-func (m *model) renderBody(index int, e entry, prefix string, start tail) {
+func (m *model) renderLines(index int, e entry, prefix string, start tail) {
 	t := &m.transcript
-	for rest := e.text[start.offset:]; rest != ""; {
+	text, part := e.text, messageBody
+	if start.thinking {
+		text, part = e.thinking, thinkingBody
+	}
+	for rest := text[start.offset:]; rest != ""; {
 		raw, next, complete := strings.Cut(rest, "\n")
 		line := strings.ReplaceAll(raw, "\t", "    ")
-		if e.role == ai.Assistant {
-			line = m.styles.markdown(line, &start.code)
+		if start.thinking {
+			line = m.styles.muted.Render(line)
+		} else if e.role == ai.Assistant {
+			line = m.styles.markdown(line, &start.fence)
 		}
-		t.appendLine(index, messageBody, start.line, prefix+line)
+		t.appendLine(index, part, start.line, prefix+line)
 		if !complete {
 			break
 		}
@@ -296,25 +318,84 @@ func (m *model) followBottom() {
 	}
 }
 
-func (m *model) toggleThinking() {
+func (m *model) refresh(changed ...int) {
 	t := &m.transcript
-	hasThinking := t.live.thinking != ""
-	open := hasThinking && t.live.expanded
-	for _, e := range t.entries {
-		if e.thinking != "" {
-			hasThinking = true
+	if len(changed) == 0 || m.width == 0 {
+		return
+	}
+	rows, positions := t.rows, t.positions
+	boundary := func(item int) int { return sort.Search(t.base, func(i int) bool { return positions[i].item >= item }) }
+	start := boundary(changed[0])
+	end := start
+	t.rows, t.positions = nil, nil
+	for _, index := range changed {
+		next := boundary(index)
+		t.rows = append(t.rows, rows[end:next]...)
+		t.positions = append(t.positions, positions[end:next]...)
+		m.renderEntry(index, t.entries[index])
+		end = boundary(index + 1)
+	}
+	t.rows = slices.Replace(rows, start, end, t.rows...)
+	t.positions = slices.Replace(positions, start, end, t.positions...)
+	diff := len(t.rows) - len(rows)
+	t.base += diff
+	t.tail.row += diff
+}
+
+func (e entry) header() int {
+	if e.tool != nil {
+		return toolHeader
+	}
+	if e.thinking != "" {
+		return thinkingHeader
+	}
+	return spacer
+}
+
+func (m *model) toggle(part int) {
+	t := &m.transcript
+	mode := &t.expandThinking
+	if part == toolHeader {
+		mode = &t.expandTools
+	}
+	var indexes []int
+	open := false
+	for i, e := range t.entries {
+		if e.header() == part {
+			indexes = append(indexes, i)
 			open = open || e.expanded
 		}
 	}
-	expand := !open
-	if !hasThinking {
-		expand = !t.expandAll
+	live := t.live.header() == part
+	if live {
+		open = open || t.live.expanded
+	} else if len(indexes) == 0 {
+		open = *mode
 	}
-	t.expandAll, t.live.expanded = expand, expand
-	for i := range t.entries {
-		t.entries[i].expanded = expand
+	*mode = !open
+	changed := indexes[:0]
+	for _, i := range indexes {
+		if t.entries[i].expanded != *mode {
+			t.entries[i].expanded = *mode
+			changed = append(changed, i)
+		}
 	}
-	m.reflow()
+	m.refresh(changed...)
+	if live || part == thinkingHeader && t.live.tool == nil {
+		t.live.expanded = *mode
+		if live {
+			m.refreshLive()
+		}
+	}
+}
+
+func (m *model) refreshLive() {
+	t := &m.transcript
+	t.rows, t.positions = t.rows[:t.base], t.positions[:t.base]
+	t.tail = tail{}
+	if m.width > 0 {
+		m.renderEntry(len(t.entries), t.live)
+	}
 }
 
 func (m *model) click(msg tea.MouseClickMsg) {
@@ -326,7 +407,10 @@ func (m *model) click(msg tea.MouseClickMsg) {
 	t := &m.transcript
 	top := t.top(h)
 	row := top + msg.Y
-	if row >= len(t.rows) || t.positions[row].part != thinkingHeader || x >= ansi.StringWidth(t.rows[row]) {
+	if row >= len(t.rows) || x >= ansi.StringWidth(t.rows[row]) {
+		return
+	}
+	if part := t.positions[row].part; part != thinkingHeader && part != toolHeader {
 		return
 	}
 	e := &t.live
@@ -339,7 +423,11 @@ func (m *model) click(msg tea.MouseClickMsg) {
 	} else if t.anchor == nil {
 		t.anchor = new(t.positions[top])
 	}
-	m.reflow()
+	if e == &t.live {
+		m.refreshLive()
+	} else {
+		m.refresh(t.positions[row].item)
+	}
 }
 
 func (m *model) scroll(msg tea.Msg) {
@@ -362,25 +450,33 @@ func (m *model) scroll(msg tea.Msg) {
 
 var inline = regexp.MustCompile("`[^`]+`|\\*\\*[^*]+\\*\\*")
 
-func (s *styles) markdown(line string, code *bool) string {
+func (s *styles) markdown(line string, fence *string) string {
 	trim := strings.TrimLeft(line, " ")
-	if strings.HasPrefix(trim, "```") && !strings.Contains(trim[3:], "`") && (!*code || strings.TrimSpace(trim) == "```") {
-		*code = !*code
-		if *code {
-			return s.tool.Render(cmp.Or(strings.TrimSpace(trim[3:]), "code"))
+	if *fence != "" {
+		if strings.HasPrefix(trim, *fence) && strings.Trim(strings.TrimSpace(trim), (*fence)[:1]) == "" {
+			*fence = ""
+			return ""
 		}
-		return ""
-	}
-	if *code {
 		return s.code.Render(line)
+	}
+	if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+		info := strings.TrimLeft(trim, trim[:1])
+		if trim[0] != '`' || !strings.Contains(info, "`") {
+			*fence = trim[:len(trim)-len(info)]
+			return s.tool.Render(cmp.Or(strings.TrimSpace(info), "code"))
+		}
 	}
 	body := strings.TrimLeft(line, "#")
 	if n := len(line) - len(body); n > 0 && n <= 6 && strings.HasPrefix(body, " ") {
-		return s.heading.Render(body[1:])
+		return s.heading.Render(s.inline(body[1:]))
 	}
 	if !s.ascii && (strings.HasPrefix(trim, "- ") || strings.HasPrefix(trim, "* ") || strings.HasPrefix(trim, "+ ")) {
 		line = line[:len(line)-len(trim)] + "• " + trim[2:]
 	}
+	return s.inline(line)
+}
+
+func (s *styles) inline(line string) string {
 	if !strings.ContainsAny(line, "*`") {
 		return line
 	}

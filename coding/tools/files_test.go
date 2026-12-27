@@ -86,6 +86,10 @@ func TestWrite(t *testing.T) {
 	dir := t.TempDir()
 	for _, value := range []string{"café", "new", ""} {
 		got := run(t, Write(dir), `{"path":"sub/file","content":"`+value+`"}`)
+		var d WriteDetails
+		if err := json.Unmarshal(got.Details, &d); err != nil || d.Bytes != len(value) || d.Path != "sub/file" {
+			t.Fatalf("write details %s: %v", got.Details, err)
+		}
 		if got.IsError || contents(t, dir, "sub/file") != value {
 			t.Fatalf("write %q: %s", value, got.Text())
 		}
@@ -107,11 +111,8 @@ func TestEditOriginal(t *testing.T) {
 	if got.IsError || contents(t, dir, "f") != "\ufeffone\r\nfour\r\nfive\r\ntwo\r\n" {
 		t.Fatalf("edit: %s, file: %q", got.Text(), contents(t, dir, "f"))
 	}
-	var details struct {
-		Edits int `json:"edits"`
-		First int `json:"firstChangedLine"`
-	}
-	if err := json.Unmarshal(got.Details, &details); err != nil || details.Edits != 2 || details.First != 2 {
+	var details EditDetails
+	if err := json.Unmarshal(got.Details, &details); err != nil || details.Edits != 2 || details.FirstChangedLine != 2 || details.Summary != got.Text() {
 		t.Fatalf("details: %s, %v", got.Details, err)
 	}
 	if got := run(t, Edit(dir), `{"path":"f","edits":[{"oldText":"five\n","newText":""}]}`); got.IsError || contents(t, dir, "f") != "\ufeffone\r\nfour\r\ntwo\r\n" {
@@ -218,5 +219,14 @@ func TestFileTargets(t *testing.T) {
 	fi, err := os.Stat(filepath.Join(dir, "sub/f"))
 	if r.IsError || err != nil || fi.Mode().Perm() != 0751 || contents(t, dir, "sub/f") != "done" {
 		t.Fatalf("target or mode changed: %v, %s", err, r.Text())
+	}
+}
+
+func TestEditSummary(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "data(1 replacements).go", "old")
+	r := run(t, Edit(dir), `{"path":"data(1 replacements).go","edits":[{"oldText":"old","newText":"new"}]}`)
+	if r.Text() != "Edited data(1 replacements).go at line 1 (1 replacement)" {
+		t.Fatal(r.Text())
 	}
 }

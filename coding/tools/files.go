@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -151,6 +152,11 @@ func isText(data []byte) bool {
 	return utf8.Valid(data) && bytes.IndexByte(data, 0) < 0
 }
 
+type WriteDetails struct {
+	Path  string `json:"path"`
+	Bytes int    `json:"bytes"`
+}
+
 type writeInput struct {
 	Path    string  `json:"path"`
 	Content *string `json:"content"`
@@ -179,7 +185,10 @@ func Write(cwd string) agent.Tool {
 			if err := writeFile(ctx, path, *input.Content); err != nil {
 				return agent.ToolResult{}, err
 			}
-			return textResult(fmt.Sprintf("Wrote %d bytes to %s", len(*input.Content), input.Path)), nil
+			d := WriteDetails{Path: input.Path, Bytes: len(*input.Content)}
+			r := textResult(fmt.Sprintf("Wrote %d bytes to %s", d.Bytes, d.Path))
+			r.Details, _ = json.Marshal(d)
+			return r, nil
 		},
 	}
 }
