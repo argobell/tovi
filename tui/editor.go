@@ -29,6 +29,8 @@ type editor struct {
 	saved         draft
 	index, serial int
 	pastes        []paste
+	lines         []string
+	cursor        tea.Cursor
 }
 
 func newEditor() editor {
@@ -67,6 +69,7 @@ func (e *editor) snapshot() draft {
 }
 
 func (e *editor) clear() {
+	e.lines = nil
 	e.Reset()
 	e.pastes = nil
 	e.saved = draft{}
@@ -101,12 +104,22 @@ func (e *editor) browse(step int) {
 	e.Model, _ = e.Model.Update(nil)
 }
 
+func (e *editor) render() ([]string, *tea.Cursor) {
+	if e.lines == nil {
+		e.lines = strings.Split(e.View(), "\n")
+		e.cursor = *e.Cursor()
+	}
+	return e.lines, new(e.cursor)
+}
+
 func (e *editor) update(msg tea.Msg) string {
+	e.lines = nil
 	var folded string
 	var extra int
 	switch k := msg.(type) {
 	case tea.KeyPressMsg:
-		switch k.String() {
+		key := k.String()
+		switch key {
 		case "up":
 			if e.Line() == 0 && e.LineInfo().RowOffset == 0 {
 				e.browse(-1)
@@ -121,6 +134,17 @@ func (e *editor) update(msg tea.Msg) string {
 		case "shift+enter", "ctrl+j", "enter", "ctrl+m":
 			extra = 1
 			msg = tea.KeyPressMsg{Code: tea.KeyEnter}
+		case "delete", "ctrl+d", "backspace", "shift+backspace", "ctrl+h":
+			if e.HasSelection() {
+				break
+			}
+			forward := key == "delete" || key == "ctrl+d"
+			if len(e.pastes) > 0 && e.deletePaste(forward) {
+				return ""
+			}
+			if forward {
+				e.Model, _ = e.Model.Update(tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift})
+			}
 		case "ctrl+u":
 			if !e.HasSelection() && e.Column() == 0 {
 				return ""
@@ -136,7 +160,7 @@ func (e *editor) update(msg tea.Msg) string {
 		text := k.Content
 		lines := strings.Count(text, "\n") + 1
 		n := utf8.RuneCountInString(text)
-		if lines > 6 || n > 600 || strings.ContainsRune(text, '\t') || text != clean(text) {
+		if lines > 6 || n > 600 || strings.ContainsAny(text, "\t\uFFFD") || text != clean(text) {
 			e.serial++
 			count, unit := lines, "lines"
 			if lines == 1 {
@@ -147,6 +171,9 @@ func (e *editor) update(msg tea.Msg) string {
 		} else {
 			extra = lines - 1
 		}
+	}
+	if a, b, ok := e.Selection(); ok {
+		extra -= b.Row - a.Row
 	}
 	if e.LineCount()+extra > maxLines {
 		return "Draft too long. Paste the block as a single message."
@@ -177,18 +204,16 @@ func (e *editor) snap(before, pos int) {
 		if pos <= p.start || pos >= p.end {
 			continue
 		}
-		target, direction := p.start, tea.KeyLeft
+		target, direction := p.start+1, tea.KeyLeft
 		if pos > before {
-			target, direction = p.end, tea.KeyRight
+			target, direction = p.end-1, tea.KeyRight
 		}
+		k := tea.KeyPressMsg{Code: direction}
 		if e.HasSelection() {
-			for range max(target-pos, pos-target) {
-				e.Model, _ = e.Model.Update(tea.KeyPressMsg{Code: direction, Mod: tea.ModShift})
-			}
-		} else {
-			e.SetCursorColumn(e.Column() + target - pos)
-			e.Model, _ = e.Model.Update(nil)
+			k.Mod = tea.ModShift
 		}
+		e.SetCursorColumn(e.Column() + target - pos)
+		e.Model, _ = e.Model.Update(k)
 		return
 	}
 }
@@ -212,6 +237,36 @@ func (e *editor) edit(msg tea.Msg, folded string) {
 	if selected > 0 {
 		start = end - selected
 	}
+	e.replace(start, end, pos, folded)
+	e.snap(before, e.position())
+}
+
+func (e *editor) deletePaste(forward bool) bool {
+	pos := e.position()
+	for _, p := range e.pastes {
+		if forward && pos == p.start || !forward && pos == p.end {
+			e.remove(p.start, p.end, pos)
+			e.replace(p.start, p.end, p.start, "")
+			e.snap(0, e.position())
+			return true
+		}
+	}
+	return false
+}
+
+func (e *editor) remove(start, end, pos int) {
+	value := []rune(e.Value())
+	row := e.Cursor().Y + e.ScrollYOffset() - e.LineInfo().RowOffset
+	col := e.Column() + start - pos
+	e.SetValue(string(slices.Delete(value, start, end)))
+	e.BeginSelection(0, row-e.ScrollYOffset())
+	e.EndSelection()
+	e.SetCursorColumn(col)
+	e.Model, _ = e.Model.Update(nil)
+}
+
+func (e *editor) replace(start, end, pos int, folded string) {
+	delta := pos - end
 	kept := e.pastes[:0]
 	for _, p := range e.pastes {
 		switch {
@@ -221,10 +276,9 @@ func (e *editor) edit(msg tea.Msg, folded string) {
 			p.end += delta
 		default:
 			left, right := max(0, start-p.start), max(0, p.end-end)
-			e.SetCursorColumn(e.Column() + right)
-			for range left + right {
-				e.Model, _ = e.Model.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
-				delta--
+			if left+right > 0 {
+				e.remove(pos-left, pos+right, pos)
+				delta -= left + right
 			}
 			continue
 		}

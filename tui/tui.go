@@ -323,6 +323,8 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 			return m.start(prompt)
 		}
 		return nil
+	case "ctrl+shift+c":
+		return m.editor.CopySelection()
 	case "ctrl+v":
 		return tea.ReadClipboard
 	}

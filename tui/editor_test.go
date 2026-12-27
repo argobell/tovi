@@ -134,3 +134,64 @@ func TestDeletePasteBeforeNewline(t *testing.T) {
 		t.Fatal(e.text())
 	}
 }
+
+func TestDeleteEndOfLine(t *testing.T) {
+	for _, last := range []string{"t", "🦊", "e\u0301"} {
+		e := newEditor()
+		e.update(tea.PasteMsg{Content: "tes" + last + "\nline"})
+		e.update(key(tea.KeyUp))
+		e.update(key(tea.KeyEnd))
+		e.update(key(tea.KeyLeft))
+		e.update(key(tea.KeyDelete))
+		if got := e.text(); got != "tes\nline" {
+			t.Errorf("deleting %q: %q", last, got)
+		}
+		e.update(ctrl('d'))
+		if got := e.text(); got != "tesline" {
+			t.Errorf("joining lines: %q", got)
+		}
+	}
+}
+
+func TestPasteIntegrity(t *testing.T) {
+	e := newEditor()
+	e.update(tea.PasteMsg{Content: "x�y"})
+	if got := e.submit(); got != "x�y" {
+		t.Errorf("lost literal replacement character: %q", got)
+	}
+	e.SetValue(strings.Repeat("\n", maxLines-1))
+	e.update(ctrl('g'))
+	if msg := e.update(tea.PasteMsg{Content: "one\ntwo"}); msg != "" || e.text() != "one\ntwo" {
+		t.Fatal(msg)
+	}
+}
+
+func TestPasteCluster(t *testing.T) {
+	for _, mark := range []string{"\u0301", "\ufe0f", "\u200d"} {
+		e := newEditor()
+		e.SetWidth(12)
+		e.update(tea.PasteMsg{Content: "abc"})
+		e.update(tea.PasteMsg{Content: "\tcode"})
+		e.update(tea.PasteMsg{Content: mark})
+		if got := e.text(); got != "abc\tcode"+mark {
+			t.Fatal(got)
+		}
+		e.update(key(tea.KeyLeft))
+		e.update(key(tea.KeyDelete))
+		if got := e.text(); got != "abc"+mark {
+			t.Fatalf("mark %q: %q", mark, got)
+		}
+	}
+}
+
+func TestDeleteAdjacentPaste(t *testing.T) {
+	e := newEditor()
+	e.update(tea.PasteMsg{Content: "\tfirst"})
+	e.update(tea.PasteMsg{Content: "\tsecond"})
+	e.update(tea.PasteMsg{Content: "\u0301"})
+	e.update(key(tea.KeyLeft))
+	e.update(key(tea.KeyDelete))
+	if got := e.text(); got != "\tfirst\u0301" || e.position() < e.pastes[0].end {
+		t.Fatal(got, e.position())
+	}
+}
