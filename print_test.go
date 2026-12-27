@@ -23,6 +23,15 @@ import (
 	"github.com/argobell/tovi/coding/session"
 )
 
+func printSession(t *testing.T, cfg coding.Config) *coding.AgentSession {
+	t.Helper()
+	s, err := coding.NewAgentSession(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestPrintFinalReply(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(dir+"/input", []byte("hello"), 0600); err != nil {
@@ -38,7 +47,7 @@ func TestPrintFinalReply(t *testing.T) {
 	}}
 	config := coding.Config{Provider: provider, Model: ai.Model{ID: "demo"}, CWD: dir}
 	var out bytes.Buffer
-	if err := runPrint(t.Context(), config, "Read input", "text", &out); err != nil {
+	if err := runPrint(t.Context(), printSession(t, config), "Read input", "text", &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "**done**\n" || len(provider.Calls) != 2 {
@@ -71,7 +80,7 @@ func TestPrintCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var out bytes.Buffer
-	err := runPrint(ctx, coding.Config{Provider: &ai.FakeProvider{}, Model: ai.Model{ID: "demo"}}, "hello", "text", &out)
+	err := runPrint(ctx, printSession(t, coding.Config{Provider: &ai.FakeProvider{}, Model: ai.Model{ID: "demo"}}), "hello", "text", &out)
 	if !errors.Is(err, context.Canceled) || out.Len() != 0 {
 		t.Fatalf("error %v, output %q", err, out.String())
 	}
@@ -235,7 +244,7 @@ func TestPrintJSON(t *testing.T) {
 	history := session.New(dir)
 	cfg := coding.Config{Provider: p, Model: ai.Model{ID: "demo"}, Session: history}
 	var out bytes.Buffer
-	if err := runPrint(t.Context(), cfg, "read\ninput", "json", &out); err != nil {
+	if err := runPrint(t.Context(), printSession(t, cfg), "read\ninput", "json", &out); err != nil {
 		t.Fatal(err)
 	}
 	events := checkStream(t, out.Bytes(), "session agent_start turn_start message_start message_end "+
@@ -280,7 +289,7 @@ func TestPrintWriteFailure(t *testing.T) {
 			}
 			return len(b), nil
 		})
-		err := runPrint(t.Context(), cfg, "write", "json", out)
+		err := runPrint(t.Context(), printSession(t, cfg), "write", "json", out)
 		if !errors.Is(err, io.ErrClosedPipe) || at == "session" && len(p.Calls) != 0 {
 			t.Fatalf("failure at %s: %v, requests %d", at, err, len(p.Calls))
 		}
@@ -295,7 +304,7 @@ func TestPrintEncodingFailure(t *testing.T) {
 		ai.Start{}, ai.ToolCallDelta{Index: -1}, ai.TextDelta{Delta: "never"}, ai.Done{},
 	}}}}
 	var out bytes.Buffer
-	err := runPrint(t.Context(), coding.Config{Provider: p, Model: ai.Model{ID: "demo"}}, "go", "json", &out)
+	err := runPrint(t.Context(), printSession(t, coding.Config{Provider: p, Model: ai.Model{ID: "demo"}}), "go", "json", &out)
 	if err == nil || !strings.Contains(err.Error(), "invalid tool call index") {
 		t.Fatal(err)
 	}
@@ -313,7 +322,7 @@ func TestPrintJSONToolErrors(t *testing.T) {
 		}}
 		var out bytes.Buffer
 		cfg := coding.Config{Provider: p, Model: ai.Model{ID: "demo"}, CWD: t.TempDir()}
-		err := runPrint(t.Context(), cfg, "read", "json", &out)
+		err := runPrint(t.Context(), printSession(t, cfg), "read", "json", &out)
 		stream := out.String()
 		if strings.Count(stream, `"type":"message_end","message":{"role":"toolResult"`) != 1 || !strings.Contains(stream, `"isError":true`) {
 			t.Fatal(stream)
@@ -341,7 +350,7 @@ func TestPrintJSONCancel(t *testing.T) {
 		}
 		return out.Write(b)
 	})
-	err := runPrint(ctx, coding.Config{Provider: p, Model: ai.Model{ID: "demo"}}, "go", "json", writer)
+	err := runPrint(ctx, printSession(t, coding.Config{Provider: p, Model: ai.Model{ID: "demo"}}), "go", "json", writer)
 	if !errors.Is(err, context.Canceled) || strings.Contains(out.String(), "never") || !strings.Contains(out.String(), `"stopReason":"aborted"`) {
 		t.Fatalf("output %s, err %v", &out, err)
 	}

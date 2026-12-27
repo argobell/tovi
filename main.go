@@ -22,6 +22,7 @@ import (
 	"github.com/argobell/tovi/coding"
 	"github.com/argobell/tovi/coding/tools"
 	"github.com/argobell/tovi/rpc"
+	"github.com/argobell/tovi/tui"
 )
 
 const version = "0.0.3"
@@ -45,7 +46,9 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	cmd := &cobra.Command{
 		Use:   "tovi [options] [prompt]",
 		Short: "Tovi — A minimal coding agent for your terminal.",
-		Example: `  tovi -p "Explain this project"
+		Example: `  tovi
+  tovi "Explain this project"
+  tovi -p "Explain this project"
   tovi --mode json "Review the changes"
   tovi --mode rpc --tools read
   tovi -p --tools read,edit "Fix the typo in README.md"
@@ -59,15 +62,13 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 			if err != nil {
 				return err
 			}
+			terminal := isTerminal(in)
+			interactive := terminal && isTerminal(out) && !printMode && !cmd.Flags().Changed("mode")
 			var prompt string
 			switch mode {
 			case "text", "json":
 				noArgs := len(args) == 0 && cmd.Flags().NFlag() == 0
-				if isTerminal(in) {
-					if !printMode && !cmd.Flags().Changed("mode") && isTerminal(out) && len(args) > 0 {
-						return errors.New("use --print or --mode to run a prompt")
-					}
-				} else {
+				if !terminal {
 					input, err := readInput(cmd.Context(), in)
 					if err != nil {
 						exitCode = 1
@@ -78,7 +79,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 					}
 				}
 				prompt = strings.Join(args, "\n\n")
-				if strings.TrimSpace(prompt) == "" {
+				if !interactive && strings.TrimSpace(prompt) == "" {
 					if noArgs {
 						return cmd.Help()
 					}
@@ -96,14 +97,18 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 				return err
 			}
 			exitCode = 1
-			if mode == "rpc" {
-				s, err := newSession(config)
-				if err != nil {
-					return err
-				}
-				return rpc.Run(cmd.Context(), s, in, out)
+			s, err := coding.NewAgentSession(config)
+			if err != nil {
+				return err
 			}
-			return runPrint(cmd.Context(), config, prompt, mode, out)
+			switch {
+			case interactive:
+				return tui.Run(cmd.Context(), s, in, out, tui.Options{Version: version, Model: model.ID, Prompt: prompt})
+			case mode == "rpc":
+				return rpc.Run(cmd.Context(), s, in, out)
+			default:
+				return runPrint(cmd.Context(), s, prompt, mode, out)
+			}
 		},
 	}
 	flags := cmd.Flags()
@@ -137,7 +142,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 
 func showHelp(cmd *cobra.Command, _ []string) {
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "%s\n\nUsage:\n  %s\n\nOptions:\n", cmd.Short, cmd.Use)
+	fmt.Fprintf(out, "%s\n\nUsage:\n  %s\n\nRun interactively in a terminal, or use --print for a single reply.\n\nOptions:\n", cmd.Short, cmd.Use)
 	values := map[string]string{"mode": " <mode>", "provider": " <name>", "model": " <id>", "tools": " <names>"}
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
 		short := "    "
