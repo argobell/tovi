@@ -15,6 +15,20 @@ import (
 	"github.com/argobell/tovi/ai"
 )
 
+type EditDetails struct {
+	Path             string `json:"path"`
+	Edits            int    `json:"edits"`
+	FirstChangedLine int    `json:"firstChangedLine"`
+	Summary          string `json:"summary"`
+}
+
+func (d EditDetails) Replacements() string {
+	if d.Edits == 1 {
+		return "1 replacement"
+	}
+	return fmt.Sprintf("%d replacements", d.Edits)
+}
+
 type editInput struct {
 	Path  string `json:"path"`
 	Edits []edit `json:"edits"`
@@ -79,9 +93,10 @@ func Edit(cwd string) agent.Tool {
 			if err := writeFile(ctx, path, updated); err != nil {
 				return agent.ToolResult{}, err
 			}
-			summary := fmt.Sprintf("Edited %s at line %d (%d replacements)", input.Path, firstChangedLine, len(input.Edits))
-			r := textResult(summary)
-			r.Details, _ = json.Marshal(map[string]any{"path": input.Path, "edits": len(input.Edits), "firstChangedLine": firstChangedLine, "summary": summary})
+			d := EditDetails{Path: input.Path, Edits: len(input.Edits), FirstChangedLine: firstChangedLine}
+			d.Summary = fmt.Sprintf("Edited %s at line %d (%s)", d.Path, d.FirstChangedLine, d.Replacements())
+			r := textResult(d.Summary)
+			r.Details, _ = json.Marshal(d)
 			return r, nil
 		},
 	}

@@ -21,6 +21,37 @@ import (
 
 var errShellTimeout = errors.New("command timed out")
 
+type ShellDetails struct {
+	ExitCode        *int   `json:"exitCode,omitzero"`
+	TimedOut        bool   `json:"timedOut"`
+	Truncated       bool   `json:"truncated"`
+	FullOutputPath  string `json:"fullOutputPath,omitzero"`
+	FullOutputError string `json:"fullOutputError,omitzero"`
+}
+
+func (d ShellDetails) Log() string {
+	switch {
+	case d.FullOutputError != "":
+		return "Could not save full output: " + d.FullOutputError
+	case d.FullOutputPath != "":
+		return "Full output: " + d.FullOutputPath
+	}
+	return ""
+}
+
+func (d ShellDetails) Output(text string) string {
+	if log := d.Log(); log != "" {
+		text = strings.TrimPrefix(text, "[Output truncated. "+log+"]\n")
+	}
+	if d.TimedOut {
+		return strings.TrimSuffix(text, "\n[Command timed out]")
+	}
+	if d.ExitCode != nil && *d.ExitCode > 0 {
+		return strings.TrimSuffix(text, fmt.Sprintf("\n[exit status %d]", *d.ExitCode))
+	}
+	return text
+}
+
 type shellInput struct {
 	Command string   `json:"command"`
 	Timeout *float64 `json:"timeout"`
@@ -140,15 +171,16 @@ func (o *outputAccumulator) close(discard bool) {
 
 func (o *outputAccumulator) result(exitCode int, timedOut bool, err error) agent.ToolResult {
 	o.close(false)
-	details := map[string]any{"exitCode": exitCode, "timedOut": timedOut, "truncated": o.truncated()}
+	details := ShellDetails{ExitCode: &exitCode, TimedOut: timedOut, Truncated: o.truncated()}
 	output := o.truncateTail()
 	switch {
 	case o.logErr != nil:
-		details["fullOutputError"] = o.logErr.Error()
-		output = fmt.Sprintf("[Output truncated. Could not save full output: %v]\n%s", o.logErr, output)
+		details.FullOutputError = o.logErr.Error()
 	case o.file != nil:
-		details["fullOutputPath"] = o.file.Name()
-		output = fmt.Sprintf("[Output truncated. Full output: %s]\n%s", o.file.Name(), output)
+		details.FullOutputPath = o.file.Name()
+	}
+	if log := details.Log(); log != "" {
+		output = "[Output truncated. " + log + "]\n" + output
 	}
 	if timedOut {
 		output += "\n[Command timed out]"
