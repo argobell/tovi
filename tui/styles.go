@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 )
 
 type styles struct {
+	code, heading, bold                                    lipgloss.Style
 	mark, leaf, prompt, muted, rule, tool, failure, branch lipgloss.Style
 	ascii                                                  bool
 	arrow, star, line, git, usage                          string
@@ -32,11 +34,16 @@ func (m *model) setStyles(dark bool) {
 		return s.Foreground(lipgloss.Color(day))
 	}
 	s := styles{
+		code: color("#FFC389", "#92460C"),
 		mark: color("#FF9A47", "#B85000"), leaf: color("#95C86D", "#467622"),
 		prompt: color("#FFAD75", "#A24300"), muted: color("#A1A4B3", "#606373"),
 		rule: color("#80583F", "#BE9479"), tool: color("#9EBFF7", "#265AA6"),
 		failure: color("#F39BA4", "#B12D40"), branch: color("#C1AFF9", "#6743AB"),
 		arrow: "❯", star: "✳", line: "─", git: "⎇", usage: "↑— ↓—",
+	}
+	if !mono {
+		s.bold = lipgloss.NewStyle().Bold(true)
+		s.heading = s.prompt.Bold(true)
 	}
 	locale := cmp.Or(os.Getenv("LC_ALL"), os.Getenv("LC_CTYPE"), os.Getenv("LANG"))
 	if os.Getenv("TERM") == "dumb" || locale == "C" || locale == "POSIX" {
@@ -97,9 +104,27 @@ func singleLine(text string) string {
 	return strings.Join(strings.Fields(clean(text)), " ")
 }
 
+func tokens(n int) string {
+	if n < 1000 {
+		return strconv.Itoa(n)
+	}
+	scale, suffix := 1000.0, "k"
+	if n >= 999950 {
+		scale, suffix = 1e6, "m"
+	}
+	return strings.TrimSuffix(strconv.FormatFloat(float64(n)/scale, 'f', 1, 64), ".0") + suffix
+}
+
 func (m *model) status(width int) string {
 	s := m.styles
-	right := s.muted.Render(s.usage) + "  " + s.tool.Render(singleLine(m.opts.Model))
+	usage := s.usage
+	if u := m.transcript.usage; u != nil {
+		usage = "↑" + tokens(u.Input) + " ↓" + tokens(u.Output)
+		if s.ascii {
+			usage = "in " + tokens(u.Input) + " out " + tokens(u.Output)
+		}
+	}
+	right := s.muted.Render(usage) + "  " + s.tool.Render(singleLine(m.opts.Model))
 	space := width - ansi.StringWidth(right)
 	if space < 2 {
 		return right
@@ -120,31 +145,39 @@ func (m *model) status(width int) string {
 	return left + strings.Repeat(" ", space-ansi.StringWidth(left)) + right
 }
 
+func (m *model) layout() (height, footer int, rules, running bool) {
+	height = m.height - m.editor.Height()
+	footer = min(2, height)
+	height -= footer
+	rules = height >= 2
+	if rules {
+		height -= 2
+	}
+	running = m.cancel != nil && height > 0
+	if running {
+		height--
+	}
+	return
+}
+
 func (m *model) View() tea.View {
-	v := tea.View{AltScreen: true}
+	v := tea.View{AltScreen: true, MouseMode: tea.MouseModeCellMotion}
 	if m.width == 0 {
 		return v
 	}
 	s := m.styles
 	pad := m.padding()
 	w := m.width - 2*pad
-	h := m.height - m.editor.Height()
-	footer := min(2, h)
-	h -= footer
+	h, footer, rules, running := m.layout()
 	var rule string
-	if h >= 2 {
+	if rules {
 		rule = s.rule.Render(strings.Repeat(s.line, w))
-		h -= 2
-	}
-	var activity string
-	if m.cancel != nil && h > 0 {
-		activity = fmt.Sprintf("%s %s  %ds", s.prompt.Render(m.spinner.View()), cmp.Or(singleLine(m.tool), "Working"), int(time.Since(m.started).Seconds()))
-		h--
 	}
 	lines := make([]string, h, m.height)
 	rows := m.transcript.rows
-	copy(lines, rows[max(0, len(rows)-h):])
-	if activity != "" {
+	copy(lines, rows[m.transcript.top(h):])
+	if running {
+		activity := fmt.Sprintf("%s %s  %ds", s.prompt.Render(m.spinner.View()), cmp.Or(singleLine(m.tool), "Working"), int(time.Since(m.started).Seconds()))
 		lines = append(lines, activity)
 	}
 	if rule != "" {
@@ -164,6 +197,11 @@ func (m *model) View() tea.View {
 			hint = "esc interrupt"
 		} else if len(hint+"    shift+enter newline") <= w {
 			hint += "    shift+enter newline"
+		}
+		if m.transcript.anchor != nil {
+			hint = "ctrl+end latest"
+		} else if len(hint+"    ctrl+t thinking") <= w {
+			hint += "    ctrl+t thinking"
 		}
 		if len(hint+"    ctrl+c clear") <= w {
 			hint += "    ctrl+c clear"

@@ -125,7 +125,7 @@ func (e *editor) update(msg tea.Msg) string {
 			if !e.HasSelection() && e.Column() == 0 {
 				return ""
 			}
-		case "alt+enter", "ctrl+t":
+		case "alt+enter":
 			return ""
 		case "alt+c", "alt+l", "alt+u":
 			if len(e.pastes) > 0 {

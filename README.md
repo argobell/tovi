@@ -48,6 +48,8 @@ The first prompt runs immediately. Ask a follow-up in the same session, or run `
 
 In the [interactive terminal](notes/14a-tui-foundation.md), press Enter to send, Shift+Enter or Ctrl+J for a new line, and Esc to interrupt. Press Ctrl+D to exit when the editor is empty and the agent is idle.
 
+[Replies stream as they arrive](notes/14b-conversation.md). Scroll with the mouse wheel or PageUp and PageDown. Press Ctrl+End to follow new output again. Click a thinking header to toggle that reply, or press Ctrl+T to toggle all thinking blocks. The footer shows total input and output tokens for the session.
+
 Use `-p` for a single reply. Piping input or redirecting output also runs once.
 
 ```sh
