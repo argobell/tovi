@@ -28,6 +28,7 @@ func clean(text string) string {
 
 type entry struct {
 	role           ai.Role
+	tool           *tool
 	text, thinking string
 	expanded       bool
 	elapsed        time.Duration
@@ -43,15 +44,23 @@ func thought(block ai.AssistantContent) (ai.ThinkingContent, bool) {
 	return t, ok
 }
 
-func messageEntry(msg ai.Message) entry {
+type messages struct{ calls map[string]tool }
+
+func (s *messages) messageEntry(msg ai.Message) entry {
 	switch v := msg.(type) {
 	case *ai.AssistantMessage:
-		return messageEntry(*v)
+		return s.messageEntry(*v)
 	case *ai.ToolResultMessage:
-		return messageEntry(*v)
+		return s.messageEntry(*v)
 	case ai.ToolResultMessage:
-		return entry{role: ai.ToolResult, text: v.ToolName}
+		return s.toolResult(v)
 	case ai.AssistantMessage:
+		if calls := v.ToolCalls(); len(calls) > 0 {
+			s.calls = make(map[string]tool, len(calls))
+			for _, call := range calls {
+				s.calls[call.ID] = newTool(call)
+			}
+		}
 		e := entry{role: ai.Assistant, text: v.Text(), stop: v.StopReason}
 		if v.Usage != nil {
 			e.usage = new(*v.Usage)
@@ -74,6 +83,10 @@ const (
 	thinkingHeader
 	thinkingBody
 	messageBody
+	toolHeader
+	toolArg
+	toolLog
+	toolBody
 )
 
 type position struct{ item, part, line, cell int }
@@ -84,16 +97,17 @@ type tail struct {
 }
 
 type transcript struct {
-	tail      tail
-	entries   []entry
-	live      entry
-	base      int
-	rows      []string
-	positions []position
-	anchor    *position
-	view      viewport.Model
-	expandAll bool
-	usage     *ai.Usage
+	tail           tail
+	entries        []entry
+	live           entry
+	base           int
+	rows           []string
+	positions      []position
+	anchor         *position
+	view           viewport.Model
+	expandThinking bool
+	expandTools    bool
+	usage          *ai.Usage
 }
 
 func (m *model) add(e entry) {
@@ -106,18 +120,21 @@ func (m *model) add(e entry) {
 		t.usage.Output += e.usage.Output
 	}
 	m.show(e)
-	if t.live.text != "" || t.live.thinking != "" {
+	if t.live.text != "" || t.live.thinking != "" || t.live.tool != nil {
 		t.entries = append(t.entries, t.live)
 	}
-	t.live = entry{expanded: t.expandAll}
+	t.live = entry{expanded: t.expandThinking}
 	t.tail = tail{}
 	t.base = len(t.rows)
 }
 
 func (m *model) show(e entry) {
 	t := &m.transcript
-	e.thinking = clean(e.thinking)
 	e.expanded = t.live.expanded
+	if e.tool != nil && (t.live.tool == nil || t.live.tool.id != e.tool.id) {
+		e.expanded = t.expandTools
+	}
+	e.thinking = clean(e.thinking)
 	start := t.tail
 	if start.offset > 0 && e.role == ai.Assistant &&
 		e.thinking == t.live.thinking && e.elapsed == t.live.elapsed &&
@@ -144,17 +161,15 @@ func (m *model) show(e entry) {
 func (t *transcript) plain() string {
 	var b strings.Builder
 	for _, e := range t.entries {
-		if e.text == "" {
+		if e.tool != nil {
+			e.writeTool(&b)
 			continue
 		}
-		switch e.role {
-		case ai.User:
-			b.WriteString("> ")
-		case ai.Assistant:
-		case ai.ToolResult:
-			b.WriteString("  Tool: ")
-		default:
+		if e.text == "" || (e.role != ai.User && e.role != ai.Assistant) {
 			continue
+		}
+		if e.role == ai.User {
+			b.WriteString("> ")
 		}
 		b.WriteString(strings.TrimRight(e.text, "\n"))
 		b.WriteByte('\n')
@@ -178,27 +193,21 @@ func (m *model) reflow() {
 		m.renderEntry(i, e)
 	}
 	t.base = len(t.rows)
-	t.tail = tail{}
-	m.renderEntry(len(t.entries), t.live)
+	m.refreshLive()
 }
 
 func (m *model) renderEntry(index int, e entry) {
+	if e.tool != nil {
+		m.renderTool(index, e)
+		return
+	}
 	if e.text == "" && e.thinking == "" {
 		return
 	}
 	s, t := &m.styles, &m.transcript
 	t.appendLine(index, spacer, 0, "")
 	if e.thinking != "" {
-		icon := "▸ "
-		if e.expanded {
-			icon = "▾ "
-		}
-		if s.ascii {
-			icon = "> "
-			if e.expanded {
-				icon = "v "
-			}
-		}
+		icon := s.arrowFor(e.expanded) + " "
 		label := "Thinking"
 		if e.elapsed > 0 {
 			label = fmt.Sprintf("Thought for %.1fs", e.elapsed.Seconds())
@@ -219,8 +228,6 @@ func (m *model) renderEntry(index int, e entry) {
 		prefix = s.prompt.Render(s.arrow + " ")
 	case ai.Assistant:
 		prefix = s.prompt.Render(s.star + " ")
-	case ai.ToolResult:
-		prefix = s.tool.Render("  Tool  ")
 	default:
 		prefix = s.failure.Render("! ")
 	}
@@ -296,25 +303,53 @@ func (m *model) followBottom() {
 	}
 }
 
-func (m *model) toggleThinking() {
+func (e entry) header() int {
+	if e.tool != nil {
+		return toolHeader
+	}
+	if e.thinking != "" {
+		return thinkingHeader
+	}
+	return spacer
+}
+
+func (m *model) toggle(part int) {
 	t := &m.transcript
-	hasThinking := t.live.thinking != ""
-	open := hasThinking && t.live.expanded
-	for _, e := range t.entries {
-		if e.thinking != "" {
-			hasThinking = true
+	mode := &t.expandThinking
+	if part == toolHeader {
+		mode = &t.expandTools
+	}
+	var indexes []int
+	open := false
+	for i, e := range t.entries {
+		if e.header() == part {
+			indexes = append(indexes, i)
 			open = open || e.expanded
 		}
 	}
-	expand := !open
-	if !hasThinking {
-		expand = !t.expandAll
+	live := t.live.header() == part
+	if live {
+		open = open || t.live.expanded
+	} else if len(indexes) == 0 {
+		open = *mode
 	}
-	t.expandAll, t.live.expanded = expand, expand
-	for i := range t.entries {
-		t.entries[i].expanded = expand
+	*mode = !open
+	for _, i := range indexes {
+		t.entries[i].expanded = *mode
+	}
+	if live || part == thinkingHeader && t.live.tool == nil {
+		t.live.expanded = *mode
 	}
 	m.reflow()
+}
+
+func (m *model) refreshLive() {
+	t := &m.transcript
+	t.rows, t.positions = t.rows[:t.base], t.positions[:t.base]
+	t.tail = tail{}
+	if m.width > 0 {
+		m.renderEntry(len(t.entries), t.live)
+	}
 }
 
 func (m *model) click(msg tea.MouseClickMsg) {
@@ -326,7 +361,10 @@ func (m *model) click(msg tea.MouseClickMsg) {
 	t := &m.transcript
 	top := t.top(h)
 	row := top + msg.Y
-	if row >= len(t.rows) || t.positions[row].part != thinkingHeader || x >= ansi.StringWidth(t.rows[row]) {
+	if row >= len(t.rows) || x >= ansi.StringWidth(t.rows[row]) {
+		return
+	}
+	if part := t.positions[row].part; part != thinkingHeader && part != toolHeader {
 		return
 	}
 	e := &t.live

@@ -13,13 +13,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/argobell/tovi/agent"
 	"github.com/argobell/tovi/ai"
 	"github.com/argobell/tovi/coding"
 )
 
-func testModel(t *testing.T, provider ai.Provider, prompt string) (*model, chan tea.Msg) {
+func testModel(t *testing.T, provider ai.Provider, prompt string, tools ...agent.Tool) (*model, chan tea.Msg) {
 	t.Helper()
-	s, err := coding.NewAgentSession(coding.Config{Model: ai.Model{ID: "demo"}, Provider: provider, CWD: t.TempDir()})
+	s, err := coding.NewAgentSession(coding.Config{Model: ai.Model{ID: "demo"}, Provider: provider, CWD: t.TempDir(), Tools: tools})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +204,7 @@ func TestToolTranscript(t *testing.T) {
 	}}
 	m, ch := testModel(t, p, "list")
 	settle(t, m, ch)
-	if got := m.transcript.plain(); got != "> list\n  Tool: read\ndone\n" {
+	if got := m.transcript.plain(); got != "> list\n  [ok] Read  .\ndone\n" {
 		t.Fatal(got)
 	}
 }

@@ -13,7 +13,7 @@ import (
 )
 
 type styles struct {
-	code, heading, bold                                    lipgloss.Style
+	code, heading, bold, success                           lipgloss.Style
 	mark, leaf, prompt, muted, rule, tool, failure, branch lipgloss.Style
 	ascii                                                  bool
 	arrow, star, line, git, usage                          string
@@ -32,8 +32,9 @@ func (m *model) setStyles(dark bool) {
 		return s.Foreground(lipgloss.Color(day))
 	}
 	s := styles{
-		code: color("#FFC389", "#92460C"),
-		mark: color("#FF9A47", "#B85000"), leaf: color("#95C86D", "#467622"),
+		success: color("#9ED8AA", "#23763C"),
+		code:    color("#FFC389", "#92460C"),
+		mark:    color("#FF9A47", "#B85000"), leaf: color("#95C86D", "#467622"),
 		prompt: color("#FFAD75", "#A24300"), muted: color("#A1A4B3", "#606373"),
 		rule: color("#80583F", "#BE9479"), tool: color("#9EBFF7", "#265AA6"),
 		failure: color("#F39BA4", "#B12D40"), branch: color("#C1AFF9", "#6743AB"),
@@ -76,6 +77,19 @@ func (s styles) header(width int, version string) []string {
 		return rows
 	}
 	return append(rows, version, s.muted.Render(tagline))
+}
+
+func (s *styles) arrowFor(expanded bool) string {
+	if s.ascii {
+		if expanded {
+			return "v"
+		}
+		return ">"
+	}
+	if expanded {
+		return "▾"
+	}
+	return "▸"
 }
 
 func singleLine(text string) string {
