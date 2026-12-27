@@ -80,7 +80,7 @@ type position struct{ item, part, line, cell int }
 
 type tail struct {
 	row, offset, line int
-	code              bool
+	fence             string
 }
 
 type transcript struct {
@@ -233,7 +233,7 @@ func (m *model) renderBody(index int, e entry, prefix string, start tail) {
 		raw, next, complete := strings.Cut(rest, "\n")
 		line := strings.ReplaceAll(raw, "\t", "    ")
 		if e.role == ai.Assistant {
-			line = m.styles.markdown(line, &start.code)
+			line = m.styles.markdown(line, &start.fence)
 		}
 		t.appendLine(index, messageBody, start.line, prefix+line)
 		if !complete {
@@ -362,25 +362,33 @@ func (m *model) scroll(msg tea.Msg) {
 
 var inline = regexp.MustCompile("`[^`]+`|\\*\\*[^*]+\\*\\*")
 
-func (s *styles) markdown(line string, code *bool) string {
+func (s *styles) markdown(line string, fence *string) string {
 	trim := strings.TrimLeft(line, " ")
-	if strings.HasPrefix(trim, "```") && !strings.Contains(trim[3:], "`") && (!*code || strings.TrimSpace(trim) == "```") {
-		*code = !*code
-		if *code {
-			return s.tool.Render(cmp.Or(strings.TrimSpace(trim[3:]), "code"))
+	if *fence != "" {
+		if strings.HasPrefix(trim, *fence) && strings.Trim(strings.TrimSpace(trim), (*fence)[:1]) == "" {
+			*fence = ""
+			return ""
 		}
-		return ""
-	}
-	if *code {
 		return s.code.Render(line)
+	}
+	if strings.HasPrefix(trim, "```") || strings.HasPrefix(trim, "~~~") {
+		info := strings.TrimLeft(trim, trim[:1])
+		if trim[0] != '`' || !strings.Contains(info, "`") {
+			*fence = trim[:len(trim)-len(info)]
+			return s.tool.Render(cmp.Or(strings.TrimSpace(info), "code"))
+		}
 	}
 	body := strings.TrimLeft(line, "#")
 	if n := len(line) - len(body); n > 0 && n <= 6 && strings.HasPrefix(body, " ") {
-		return s.heading.Render(body[1:])
+		return s.heading.Render(s.inline(body[1:]))
 	}
 	if !s.ascii && (strings.HasPrefix(trim, "- ") || strings.HasPrefix(trim, "* ") || strings.HasPrefix(trim, "+ ")) {
 		line = line[:len(line)-len(trim)] + "• " + trim[2:]
 	}
+	return s.inline(line)
+}
+
+func (s *styles) inline(line string) string {
 	if !strings.ContainsAny(line, "*`") {
 		return line
 	}

@@ -441,6 +441,18 @@ func BenchmarkGrowingReply(b *testing.B) {
 	}
 }
 
+func TestMarkdownFenceLength(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	body := "````md\n## literal\n```\n**raw**\n````\n## **Title** with `code`"
+	m.Update(entry{role: ai.Assistant, text: body})
+	got := ansi.Strip(m.View().Content)
+	for _, want := range []string{"## literal", "```", "**raw**", "Title with code"} {
+		if !strings.Contains(got, want) {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestCopyAndBranch(t *testing.T) {
 	m, _ := testModel(t, &ai.FakeProvider{}, "")
 	m.Update(tea.PasteMsg{Content: "select"})
