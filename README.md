@@ -52,6 +52,8 @@ In the [interactive terminal](notes/14a-tui-foundation.md), press Enter to send,
 
 Click a [tool summary](notes/14c-tool-rendering.md) to inspect its result. Ctrl+O toggles all tool details. Shell commands show the last five lines while running and the last ten on failure.
 
+While Tovi works, press Enter to [steer the next turn](notes/14d-agent-control.md) or Alt+Enter to queue a follow-up. Esc keeps waiting messages. Press Enter with an empty editor to continue, or Alt+Up to edit them. Ctrl+/ shows all shortcuts.
+
 Use `-p` for a single reply. Piping input or redirecting output also runs once.
 
 ```sh

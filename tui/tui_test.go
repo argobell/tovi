@@ -6,6 +6,8 @@ import (
 	"errors"
 	"image/color"
 	"iter"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +29,12 @@ func testModel(t *testing.T, provider ai.Provider, prompt string, tools ...agent
 	ctx, cancel := context.WithCancel(t.Context())
 	m := newModel(ctx, s, Options{Version: "0.0.3", Model: "demo", Prompt: prompt})
 	ch := make(chan tea.Msg, 16)
-	m.send = func(msg tea.Msg) { ch <- msg }
+	m.send = func(msg tea.Msg) {
+		select {
+		case ch <- msg:
+		case <-ctx.Done():
+		}
+	}
 	t.Cleanup(func() { cancel(); m.work.Wait() })
 	m.Init()
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -56,7 +63,6 @@ func TestConversation(t *testing.T) {
 	m, ch := testModel(t, p, "first")
 	large := strings.Repeat("func foo() {}\n", 100) + "\tend"
 	m.Update(tea.PasteMsg{Content: large})
-	m.Update(key(tea.KeyEnter))
 	settle(t, m, ch)
 	if got := m.editor.text(); got != large {
 		t.Fatal(got)
@@ -100,6 +106,15 @@ func (p blockingProvider) Stream(ctx context.Context, req ai.Request) iter.Seq2[
 	}
 }
 
+func awaitStart(t *testing.T, started <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task did not start")
+	}
+}
+
 func TestCancellation(t *testing.T) {
 	for _, wait := range []bool{false, true} {
 		p := blockingProvider{make(chan struct{})}
@@ -107,11 +122,7 @@ func TestCancellation(t *testing.T) {
 		m.Update(tea.PasteMsg{Content: "stop"})
 		m.Update(key(tea.KeyEnter))
 		if wait {
-			select {
-			case <-p.started:
-			case <-time.After(3 * time.Second):
-				t.Fatal("prompt did not start")
-			}
+			awaitStart(t, p.started)
 		}
 		m.Update(key(tea.KeyEsc))
 		m.Update(tea.PasteMsg{Content: "next"})
@@ -253,5 +264,273 @@ func TestEditorCache(t *testing.T) {
 	m.Update(tea.PasteMsg{Content: "x"})
 	if !strings.Contains(m.View().Content, "x") {
 		t.Fatal(m.View().Content)
+	}
+}
+
+func alt(code rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: code, Mod: tea.ModAlt} }
+
+func submit(m *model, text string, k tea.KeyPressMsg) {
+	m.Update(tea.PasteMsg{Content: text})
+	m.Update(k)
+}
+
+func TestContinueAfterCancel(t *testing.T) {
+	p := blockingProvider{make(chan struct{})}
+	m, ch := testModel(t, p, "stop")
+	awaitStart(t, p.started)
+	submit(m, "later", alt(tea.KeyEnter))
+	submit(m, "now", key(tea.KeyEnter))
+	m.Update(key(tea.KeyEsc))
+	settle(t, m, ch)
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "enter continue") || strings.Index(view, "now") < 0 || strings.Index(view, "now") >= strings.Index(view, "later") {
+		t.Fatal(view)
+	}
+	if strings.Contains(m.transcript.plain(), "later") {
+		t.Fatal("queue leaked into transcript")
+	}
+	m.Update(key(tea.KeyEnter))
+	settle(t, m, ch)
+	if got := m.transcript.plain(); got != "> stop\n> now\nrecovered\n> later\nrecovered\n" {
+		t.Fatal(got)
+	}
+	if state := m.session.State(); state.PendingSteering+state.PendingFollowUp != 0 || state.IsRunning {
+		t.Fatal(state)
+	}
+	m.Update(key(tea.KeyEnter))
+	if m.cancel != nil {
+		t.Fatal("empty enter retried the last answer")
+	}
+}
+
+func TestRestoreQueue(t *testing.T) {
+	p := blockingProvider{make(chan struct{})}
+	m, ch := testModel(t, p, "stop")
+	awaitStart(t, p.started)
+	large := strings.Repeat("func main() {}\n", 100) + "\tgo test"
+	submit(m, large, alt(tea.KeyEnter))
+	for _, s := range []string{"one", "two", "three", "four"} {
+		submit(m, s, key(tea.KeyEnter))
+	}
+	m.Update(tea.PasteMsg{Content: "draft\t!"})
+	view := ansi.Strip(m.View().Content)
+	if strings.Count(view, "Steer  ") != 3 || !strings.Contains(view, "+2 more") || strings.Contains(view, "four") {
+		t.Fatal(view)
+	}
+	for _, height := range []int{12, 7, 4, 2, 1, 24} {
+		m.Update(tea.WindowSizeMsg{Width: 24, Height: height})
+		v := m.View()
+		if len(strings.Split(v.Content, "\n")) != height || v.Cursor.Y < 0 || v.Cursor.Y >= height {
+			t.Fatal(height, v)
+		}
+	}
+	m.Update(key(tea.KeyEsc))
+	settle(t, m, ch)
+	m.Update(alt(tea.KeyUp))
+	want := "one\n\ntwo\n\nthree\n\nfour\n\n" + large + "\n\ndraft\t!"
+	if got := m.editor.text(); got != want || m.editor.position() != m.editor.Length() {
+		t.Fatal(got)
+	}
+	m.Update(alt(tea.KeyUp))
+	if m.editor.text() != want || m.session.State().PendingFollowUp != 0 || m.session.State().PendingSteering != 0 {
+		t.Fatal("restore duplicated input")
+	}
+	m.Update(key(tea.KeyEnter))
+	settle(t, m, ch)
+	if strings.Count(m.transcript.plain(), want) != 1 {
+		t.Fatal(m.transcript.plain())
+	}
+}
+
+func TestQueueControls(t *testing.T) {
+	t.Setenv("WSL_DISTRO_NAME", "test")
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	submit(m, "later", ctrl('q'))
+	m.Update(key(tea.KeyEnter))
+	if m.cancel != nil || m.session.State().PendingFollowUp != 1 {
+		t.Fatal("started an empty session")
+	}
+	m.Update(alt('q'))
+	if m.editor.text() != "later" {
+		t.Fatal("WSL recovery")
+	}
+	m.Update(alt(tea.KeyEnter))
+	m.Update(tea.PasteMsg{Content: "draft"})
+	m.Update(ctrl('u'))
+	if m.editor.text() != "" || m.session.State().PendingFollowUp != 1 {
+		t.Fatal("cleared queue instead of draft")
+	}
+	m.Update(ctrl('u'))
+	if m.session.State().PendingFollowUp != 0 || strings.Contains(m.View().Content, "later") {
+		t.Fatal("queue still visible")
+	}
+	m.Update(tea.PasteMsg{Content: "keep me"})
+	m.Update(ctrl('/'))
+	if !strings.Contains(ansi.Strip(m.View().Content), "Keyboard shortcuts") {
+		t.Fatal(m.View().Content)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 36, Height: 8})
+	m.Update(key(tea.KeyPgDown))
+	if m.helpOffset == 0 || strings.Contains(m.View().Content, "Send or steer") {
+		t.Fatal(m.View().Content)
+	}
+	m.Update(key(tea.KeyEsc))
+	if m.editor.text() != "keep me" || strings.Contains(m.View().Content, "Keyboard shortcuts") {
+		t.Fatal(m.View().Content)
+	}
+}
+
+func TestSteerDuringToolBatch(t *testing.T) {
+	p := withCalls(call("a", "read", `{"path":"."}`), call("b", "read", `{"path":"."}`))
+	p.Responses = append(p.Responses, ai.FakeResponse{Events: []ai.StreamEvent{ai.TextDelta{Delta: "summary"}, ai.Done{}}})
+	m, ch := testModel(t, p, "")
+	started, release := make(chan struct{}), make(chan struct{})
+	defer m.session.Subscribe(func(ev coding.Event) {
+		if e, ok := ev.(agent.ToolExecutionStartEvent); ok && e.ToolCallID == "a" {
+			close(started)
+			select {
+			case <-release:
+			case <-m.ctx.Done():
+			}
+		}
+	})()
+	submit(m, "start", key(tea.KeyEnter))
+	awaitStart(t, started)
+	submit(m, "later", alt(tea.KeyEnter))
+	submit(m, "now", key(tea.KeyEnter))
+	close(release)
+	settle(t, m, ch)
+	if len(p.Calls) != 3 {
+		t.Fatal(len(p.Calls))
+	}
+	h := p.Calls[2].Messages
+	if len(h) != 7 || h[3].Role() != ai.ToolResult || h[4].Text() != "now" || h[5].Text() != "finished" || h[6].Text() != "later" {
+		t.Fatal(h)
+	}
+	if got := m.transcript.plain(); !strings.HasSuffix(got, "> now\nfinished\n> later\nsummary\n") {
+		t.Fatal(got)
+	}
+}
+
+func TestClearDuringContinuation(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{{Events: []ai.StreamEvent{
+		ai.TextDelta{Delta: "last reply"}, ai.Done{},
+	}}}}
+	m, ch := testModel(t, p, "")
+	started, release := make(chan struct{}), make(chan struct{})
+	starts := 0
+	defer m.session.Subscribe(func(ev coding.Event) {
+		switch ev.Type() {
+		case agent.AgentStart:
+			starts++
+			if starts == 2 {
+				close(started)
+				select {
+				case <-release:
+				case <-m.ctx.Done():
+				}
+			}
+		case agent.AgentEnd:
+			if starts == 1 {
+				m.session.FollowUp(ai.Text("late"))
+			}
+		}
+	})()
+	submit(m, "start", key(tea.KeyEnter))
+	awaitStart(t, started)
+	m.Update(ctrl('u'))
+	close(release)
+	settle(t, m, ch)
+	if len(p.Calls) != 1 || m.pending != 0 || m.transcript.plain() != "> start\nlast reply\n" {
+		t.Fatal(m.transcript.plain())
+	}
+}
+
+func TestRestoreWhileBrowsing(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	submit(m, "later", alt(tea.KeyEnter))
+	m.Update(tea.PasteMsg{Content: "my draft\t!"})
+	m.Update(key(tea.KeyUp))
+	if m.editor.text() != "later" {
+		t.Fatal("not browsing history")
+	}
+	m.Update(alt(tea.KeyUp))
+	if got := m.editor.text(); got != "later\n\nmy draft\t!" {
+		t.Fatalf("restored %q", got)
+	}
+}
+
+func TestRestoreWithImage(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	img := ai.Image([]byte("image"), "image/png")
+	m.session.Steer(ai.Text("first"))
+	m.session.FollowUp(ai.Text("describe"), &img)
+	m.Update(tea.PasteMsg{Content: "draft"})
+	m.Update(alt(tea.KeyUp))
+	q := m.session.QueuedMessages()
+	if len(q.Steering) != 1 || len(q.FollowUp) != 1 || m.editor.text() != "draft" ||
+		q.FollowUp[0].(ai.UserMessage).Content[1] != &img || !strings.Contains(m.notice, "image") {
+		t.Fatal(q, m.editor.text(), m.notice)
+	}
+}
+
+func TestRestoreTemplate(t *testing.T) {
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{
+		{Events: []ai.StreamEvent{ai.TextDelta{Delta: "ok"}, ai.Done{}}},
+		{Events: []ai.StreamEvent{ai.TextDelta{Delta: "ok"}, ai.Done{}}},
+	}}
+	m, ch := testModel(t, p, "")
+	dir := t.TempDir()
+	for name, text := range map[string]string{"first": "/second", "second": "twice", "new": "new prompt"} {
+		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := coding.NewAgentSession(coding.Config{Provider: p, Model: ai.Model{ID: "demo"}, CWD: dir, PromptsDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.session = s
+	submit(m, "x", alt(tea.KeyEnter))
+	submit(m, "/first", alt(tea.KeyEnter))
+	m.Update(alt(tea.KeyUp))
+	m.Update(key(tea.KeyHome))
+	for range 3 {
+		m.Update(key(tea.KeyBackspace))
+	}
+	if m.editor.text() != "/second" {
+		t.Fatal(m.editor.text())
+	}
+	m.Update(key(tea.KeyEnter))
+	settle(t, m, ch)
+	m.Update(key(tea.KeyUp))
+	m.Update(ctrl('g'))
+	submit(m, "/new", key(tea.KeyEnter))
+	settle(t, m, ch)
+	if len(p.Calls) != 2 {
+		t.Fatal(len(p.Calls))
+	}
+	if got := p.Calls[0].Messages[0].Text(); got != "/second" {
+		t.Fatalf("expanded restored template again: %q", got)
+	}
+	if got := p.Calls[1].Messages[2].Text(); got != "new prompt" {
+		t.Fatalf("new template was not expanded: %q", got)
+	}
+}
+
+func TestQueuePreview(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	text := strings.Repeat("你好 🦊\t", 10000)
+	submit(m, text, alt(tea.KeyEnter))
+	for _, w := range []int{22, 120, 40} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		line := ansi.Strip(m.previews[0])
+		if !strings.Contains(line, "你好") || !strings.HasSuffix(line, "...") || strings.Contains(line, "�") || ansi.StringWidth(line) > w-2*m.padding() {
+			t.Fatal(w, line)
+		}
+	}
+	m.Update(alt(tea.KeyUp))
+	if m.editor.text() != text {
+		t.Fatal("preview truncated recovered text")
 	}
 }

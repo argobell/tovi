@@ -91,6 +91,10 @@ func valueAs[T any](block any) (T, bool) {
 }
 
 func text[T Content](blocks []T) string {
+	if len(blocks) == 1 {
+		v, _ := valueAs[TextContent](blocks[0])
+		return v.Text
+	}
 	var b strings.Builder
 	for _, block := range blocks {
 		if v, ok := valueAs[TextContent](block); ok {

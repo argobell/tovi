@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,7 +56,11 @@ type model struct {
 	cancel              context.CancelFunc
 	started, lastClear  time.Time
 	branchRequest       uint64
-	quitting            bool
+	quitting, stopping  bool
+	help, windowsKeys   bool
+	pending             int
+	previews            [4]string
+	helpOffset          int
 	spinner             spinner.Model
 	notice, branch, cwd string
 	width, height       int
@@ -82,6 +88,7 @@ func newModel(ctx context.Context, s *coding.AgentSession, opts Options) *model 
 			m.cwd = "~" + m.cwd[len(home):]
 		}
 	}
+	m.windowsKeys = runtime.GOOS == "windows" || os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != ""
 	var history messages
 	for _, msg := range s.State().Messages {
 		m.add(history.messageEntry(msg))
@@ -94,7 +101,7 @@ func (m *model) Init() tea.Cmd {
 	var start tea.Cmd
 	if strings.TrimSpace(m.opts.Prompt) != "" {
 		m.editor.update(tea.PasteMsg{Content: m.opts.Prompt})
-		start = m.start(m.editor.submit())
+		start = m.submit(false)
 	}
 	return tea.Batch(tea.RequestBackgroundColor, m.gitBranch(), start)
 }
@@ -213,7 +220,56 @@ func (s *stream) flush() {
 	}})
 }
 
-func (m *model) start(prompt string) tea.Cmd {
+func (m *model) submit(followUp bool) tea.Cmd {
+	if m.stopping {
+		m.notice = "Waiting for interruption"
+		return nil
+	}
+	if m.editor.Length() == 0 {
+		if followUp || m.cancel != nil {
+			return nil
+		}
+		m.refreshQueue()
+		if m.pending == 0 {
+			return nil
+		}
+		if len(m.transcript.entries) == 0 {
+			m.notice = "Send a first prompt before continuing"
+			return nil
+		}
+		return m.start("", nil)
+	}
+	literals := m.editor.literals
+	text := m.editor.submit()
+	if text == "" {
+		return nil
+	}
+	var content ai.UserContent = ai.Text(text)
+	if slices.Contains(literals, slashCommand(text)) {
+		content = coding.LiteralText(text)
+	}
+	switch {
+	case followUp:
+		m.session.FollowUp(content)
+	case m.cancel != nil:
+		m.session.Steer(content)
+	default:
+		return m.start(text, content)
+	}
+	m.refreshQueue()
+	return nil
+}
+
+func (m *model) restore() {
+	if parts, ok := m.session.TakeQueuedText(); ok {
+		m.editor.restore(parts)
+	} else {
+		m.notice = "Cannot restore messages with images. Queue unchanged."
+	}
+	m.refreshQueue()
+}
+
+func (m *model) start(prompt string, content ai.UserContent) tea.Cmd {
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
 	m.started = time.Now()
@@ -226,7 +282,13 @@ func (m *model) start(prompt string) tea.Cmd {
 		defer cancel()
 		stream := stream{send: m.send, prompt: prompt, ctx: ctx}
 		unsubscribe := m.session.Subscribe(stream.event)
-		reply, err := m.session.Prompt(ctx, ai.Text(prompt))
+		var reply ai.AssistantMessage
+		var err error
+		if content == nil {
+			reply, err = m.session.Continue(ctx)
+		} else {
+			reply, err = m.session.Prompt(ctx, content)
+		}
 		unsubscribe()
 		m.send(doneMsg{err, reply.StopReason})
 	})
@@ -251,17 +313,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = ""
 		}
 	case tea.PasteMsg:
+		m.help = false
 		m.lastClear = time.Time{}
 		m.notice = m.editor.update(msg)
 	case tea.ClipboardMsg:
 		return m.Update(tea.PasteMsg{Content: msg.Content})
 	case tea.MouseClickMsg:
-		m.click(msg)
+		if !m.help {
+			m.click(msg)
+		}
 	case tea.MouseWheelMsg:
-		m.scroll(msg)
+		if !m.help {
+			m.scroll(msg)
+		} else if msg.Button == tea.MouseWheelDown {
+			m.scrollHelp(3)
+		} else if msg.Button == tea.MouseWheelUp {
+			m.scrollHelp(-3)
+		}
 	case preview:
 		m.show(msg.entry)
 	case entry:
+		if msg.role == ai.User {
+			m.refreshQueue()
+		}
 		m.add(msg)
 	case spinner.TickMsg:
 		if m.cancel != nil {
@@ -271,6 +345,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case doneMsg:
 		m.cancel = nil
+		m.stopping = false
+		m.refreshQueue()
 		if m.lastClear.IsZero() {
 			m.notice = ""
 		}
@@ -297,7 +373,37 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	m.notice = ""
-	if k.String() == "ctrl+c" {
+	key := k.String()
+	if m.windowsKeys {
+		switch key {
+		case "ctrl+q":
+			key = "alt+enter"
+		case "alt+q":
+			key = "alt+up"
+		}
+	}
+	if key == "ctrl+/" || key == "ctrl+_" {
+		m.help = !m.help
+		m.helpOffset = 0
+		m.lastClear = time.Time{}
+		return nil
+	}
+	if m.help {
+		switch key {
+		case "up":
+			m.scrollHelp(-1)
+		case "down":
+			m.scrollHelp(1)
+		case "pgup":
+			m.scrollHelp(-max(1, m.height-2))
+		case "pgdown":
+			m.scrollHelp(max(1, m.height-2))
+		case "esc", "enter":
+			m.help = false
+		}
+		return nil
+	}
+	if key == "ctrl+c" {
 		if time.Since(m.lastClear) < exitDelay {
 			if m.cancel == nil {
 				return tea.Quit
@@ -313,7 +419,7 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		return tea.Tick(exitDelay, func(time.Time) tea.Msg { return clearMsg(now) })
 	}
 	m.lastClear = time.Time{}
-	switch k.String() {
+	switch key {
 	case "pgup", "pgdown":
 		m.scroll(k)
 		return nil
@@ -327,21 +433,29 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.toggle(toolHeader)
 		return nil
 	case "ctrl+d":
-		if m.cancel == nil && m.editor.Value() == "" {
+		if m.cancel == nil && m.editor.Length() == 0 {
 			return tea.Quit
 		}
 	case "esc":
 		if m.cancel != nil {
+			m.stopping = true
 			m.cancel()
+			m.refreshQueue()
 		}
 		return nil
 	case "enter", "ctrl+m":
-		if m.cancel != nil {
-			m.notice = "Task still running. Press Esc to interrupt."
-		} else if prompt := m.editor.submit(); prompt != "" {
-			return m.start(prompt)
-		}
+		return m.submit(false)
+	case "alt+enter":
+		return m.submit(true)
+	case "alt+up":
+		m.restore()
 		return nil
+	case "ctrl+u":
+		if m.editor.Length() == 0 {
+			m.session.ClearQueues()
+			m.refreshQueue()
+			return nil
+		}
 	case "ctrl+shift+c":
 		return m.editor.CopySelection()
 	case "ctrl+v":
@@ -357,6 +471,9 @@ func (m *model) resize(w, h int) {
 	height := min(6, max(1, h-4))
 	if width != m.transcript.view.Width() {
 		m.reflow()
+		if m.pending > 0 {
+			m.refreshQueue()
+		}
 	} else if height == m.editor.MaxHeight {
 		return
 	}
@@ -386,15 +503,22 @@ func (m *model) padding() int {
 	return 0
 }
 
-func (m *model) layout() (height, footer int, rules, running bool) {
-	height = m.height - m.editor.Height()
-	footer = min(2, height)
+type layout struct {
+	height, footer, queued int
+	rules, running         bool
+}
+
+func (m *model) layout() layout {
+	height := m.height - m.editor.Height()
+	footer := min(2, height)
 	height -= footer
-	rules = height >= 2
+	rules := height >= 2
 	if rules {
 		height -= 2
 	}
-	running = m.cancel != nil && height > 0
+	queued := min(len(m.previews), m.pending, max(0, height-1))
+	height -= queued
+	running := m.cancel != nil && height > 0
 	if running && m.transcript.live.tool != nil {
 		top := m.transcript.top(height)
 		running = m.transcript.base < top || m.transcript.base >= top+height
@@ -402,7 +526,7 @@ func (m *model) layout() (height, footer int, rules, running bool) {
 	if running {
 		height--
 	}
-	return
+	return layout{height, footer, queued, rules, running}
 }
 
 func (m *model) View() tea.View {
@@ -413,9 +537,14 @@ func (m *model) View() tea.View {
 	s := m.styles
 	pad := m.padding()
 	w := m.width - 2*pad
-	h, footer, rules, running := m.layout()
+	if m.help {
+		v.Content = m.helpView()
+		return v
+	}
+	l := m.layout()
+	h := l.height
 	var rule string
-	if rules {
+	if l.rules {
 		rule = s.rule.Render(strings.Repeat(s.line, w))
 	}
 	lines := make([]string, h, m.height)
@@ -425,7 +554,7 @@ func (m *model) View() tea.View {
 	if e := m.transcript.live; e.tool != nil && m.transcript.base >= top && m.transcript.base < top+h {
 		lines[m.transcript.base-top], _ = m.toolHeader(e)
 	}
-	if running {
+	if l.running {
 		label, start := "Working", m.started
 		if t := m.transcript.live.tool; t != nil {
 			label, start = t.label(), t.started
@@ -433,6 +562,7 @@ func (m *model) View() tea.View {
 		activity := fmt.Sprintf("%s %s  %ds", s.prompt.Render(m.spinner.View()), label, int(time.Since(start).Seconds()))
 		lines = append(lines, activity)
 	}
+	lines = m.appendQueue(lines, l.queued)
 	if rule != "" {
 		lines = append(lines, rule)
 	}
@@ -442,40 +572,21 @@ func (m *model) View() tea.View {
 	if rule != "" {
 		lines = append(lines, rule)
 	}
-	if footer > 0 {
+	if l.footer > 0 {
 		lines = append(lines, m.status(w))
 	}
-	if footer == 2 {
-		hint := "enter send"
-		if m.cancel != nil {
-			hint = "esc interrupt"
-		}
-		add := func(key string) {
-			if len(hint)+len(key)+4 <= w {
-				hint += "    " + key
-			}
-		}
-		if m.transcript.anchor != nil {
-			if m.cancel == nil {
-				hint = "ctrl+end latest"
-			} else {
-				add("ctrl+end latest")
-			}
-		} else {
-			if m.cancel == nil {
-				add("shift+enter newline")
-			}
-			add("ctrl+t thinking")
-		}
-		add("ctrl+o tools")
-		add("ctrl+c clear")
+	if l.footer == 2 {
+		hint := m.hint(w)
 		lines = append(lines, s.muted.Render(cmp.Or(m.notice, hint)))
 	}
 	margin := strings.Repeat(" ", pad)
 	for i, line := range lines {
-		lines[i] = margin + ansi.Truncate(line, w, "")
+		if len(line) > w {
+			lines[i] = ansi.Truncate(line, w, "")
+		}
 	}
-	v.Content = strings.Join(lines, "\n")
+	lines[0] = margin + lines[0]
+	v.Content = strings.Join(lines, "\n"+margin)
 	v.Cursor = cursor
 	v.Cursor.X = min(m.width-1, v.Cursor.X+pad)
 	v.Cursor.Y = min(m.height-1, v.Cursor.Y+offset)

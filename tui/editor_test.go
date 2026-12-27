@@ -10,6 +10,8 @@ import (
 func key(code rune) tea.KeyPressMsg  { return tea.KeyPressMsg{Code: code} }
 func ctrl(code rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: code, Mod: tea.ModCtrl} }
 
+func (e *editor) text() string { return e.snapshot().text() }
+
 func TestEditorHistory(t *testing.T) {
 	e := newEditor()
 	e.update(tea.PasteMsg{Content: "你好 🦊"})
@@ -193,5 +195,43 @@ func TestDeleteAdjacentPaste(t *testing.T) {
 	e.update(key(tea.KeyDelete))
 	if got := e.text(); got != "\tfirst\u0301" || e.position() < e.pastes[0].end {
 		t.Fatal(got, e.position())
+	}
+}
+
+func TestRestoreDraft(t *testing.T) {
+	e := newEditor()
+	large := strings.Repeat("任务\n", 10000)
+	e.update(tea.PasteMsg{Content: "\tcode"})
+	e.update(tea.PasteMsg{Content: "draft!"})
+	e.restore([]string{"/second", large})
+	e.update(key(tea.KeyBackspace))
+	want := "/second\n\n" + large + "\n\n\tcodedraft"
+	if e.submit() != want {
+		t.Fatal("lost original paste or draft")
+	}
+	e.update(key(tea.KeyUp))
+	if len(e.literals) != 1 || e.literals[0] != "/second" || e.text() != want {
+		t.Fatal("lost restored text in history")
+	}
+	e.clear()
+	e.SetValue(strings.Repeat("\n", maxLines-1))
+	e.restore([]string{"queued"})
+	if e.text() != "queued"+strings.Repeat("\n", maxLines+1) || e.LineCount() > maxLines {
+		t.Fatal("restore exceeded the line limit")
+	}
+}
+
+func TestClearScrolledDraft(t *testing.T) {
+	e := newEditor()
+	for range 12 {
+		e.update(tea.PasteMsg{Content: "line\n"})
+	}
+	e.clear()
+	if e.Height() != 1 || e.ScrollYOffset() != 0 || e.Line() != 0 || e.HasSelection() {
+		t.Fatal(e.Height(), e.ScrollYOffset(), e.Line(), e.HasSelection())
+	}
+	e.update(tea.PasteMsg{Content: "next"})
+	if e.text() != "next" || e.Cursor().Y != 0 {
+		t.Fatal(e.text(), e.Cursor())
 	}
 }

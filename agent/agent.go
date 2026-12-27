@@ -86,11 +86,45 @@ func (a *Agent) FollowUp(content ...ai.UserContent) {
 	a.followUp = append(a.followUp, ai.NewUserMessage(slices.Clone(content)...))
 }
 
-func (a *Agent) ClearQueues() {
+type QueuedMessages struct {
+	Steering []ai.Message
+	FollowUp []ai.Message
+}
+
+func (a *Agent) QueuedMessages() QueuedMessages {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.steering, a.followUp = nil, nil
+	return QueuedMessages{Steering: slices.Clone(a.steering), FollowUp: slices.Clone(a.followUp)}
 }
+
+func (a *Agent) TakeQueuedMessages() QueuedMessages {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	q := QueuedMessages{Steering: a.steering, FollowUp: a.followUp}
+	a.steering, a.followUp = nil, nil
+	return q
+}
+
+func (a *Agent) TakeQueuedText() ([]string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	parts := make([]string, 0, len(a.steering)+len(a.followUp))
+	for _, queue := range [][]ai.Message{a.steering, a.followUp} {
+		for _, msg := range queue {
+			for _, block := range msg.(ai.UserMessage).Content {
+				switch block.(type) {
+				case ai.ImageContent, *ai.ImageContent:
+					return nil, false
+				}
+			}
+			parts = append(parts, msg.Text())
+		}
+	}
+	a.steering, a.followUp = nil, nil
+	return parts, true
+}
+
+func (a *Agent) ClearQueues() { a.TakeQueuedMessages() }
 
 func (a *Agent) HasQueuedMessages() bool {
 	a.mu.Lock()

@@ -210,3 +210,33 @@ func TestResourceReplay(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRestoredPrompt(t *testing.T) {
+	dir := t.TempDir()
+	resourceFile(t, dir, "prompts/first.md", "/second")
+	resourceFile(t, dir, "prompts/second.md", "expanded twice")
+	p := &ai.FakeProvider{Responses: []ai.FakeResponse{answer("ok"), answer("ok"), answer("ok")}}
+	s := newSession(t, coding.Config{Provider: p, CWD: dir, PromptsDir: "prompts"})
+	s.Steer(ai.Text("/first"))
+	text := s.TakeQueuedMessages().Steering[0].Text()
+	if text != "/second" {
+		t.Fatal(text)
+	}
+	s.Steer(coding.LiteralText(text))
+	s.FollowUp(coding.LiteralText(text))
+	if _, err := s.Prompt(t.Context(), coding.LiteralText(text)); err != nil {
+		t.Fatal(err)
+	}
+	var users int
+	for _, msg := range s.State().Messages {
+		if u, ok := msg.(ai.UserMessage); ok {
+			users++
+			if !reflect.DeepEqual(u.Content, ai.Blocks[ai.UserContent]{ai.Text(text)}) {
+				t.Fatal(u.Content)
+			}
+		}
+	}
+	if users != 3 {
+		t.Fatal(users)
+	}
+}

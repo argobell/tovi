@@ -19,8 +19,9 @@ type paste struct {
 }
 
 type draft struct {
-	value  string
-	pastes []paste
+	value    string
+	pastes   []paste
+	literals []string
 }
 
 type editor struct {
@@ -29,6 +30,7 @@ type editor struct {
 	saved         draft
 	index, serial int
 	pastes        []paste
+	literals      []string
 	lines         []string
 	cursor        tea.Cursor
 }
@@ -48,14 +50,21 @@ func newEditor() editor {
 	return editor{Model: a}
 }
 
-func (e *editor) text() string {
-	if len(e.pastes) == 0 {
-		return e.Value()
+func (e *editor) snapshot() draft {
+	return draft{e.Value(), e.pastes, e.literals}
+}
+
+func (d draft) text() string {
+	if len(d.pastes) == 0 {
+		return d.value
 	}
-	value := []rune(e.Value())
+	if len(d.pastes) == 1 && d.pastes[0].start == 0 && d.pastes[0].end == len(d.value) {
+		return d.pastes[0].text
+	}
+	value := []rune(d.value)
 	var b strings.Builder
 	last := 0
-	for _, p := range e.pastes {
+	for _, p := range d.pastes {
 		b.WriteString(string(value[last:p.start]))
 		b.WriteString(p.text)
 		last = p.end
@@ -64,24 +73,19 @@ func (e *editor) text() string {
 	return b.String()
 }
 
-func (e *editor) snapshot() draft {
-	return draft{e.Value(), slices.Clone(e.pastes)}
-}
-
 func (e *editor) clear() {
-	e.lines = nil
-	e.Reset()
-	e.pastes = nil
+	e.load(draft{})
 	e.saved = draft{}
 	e.index = len(e.history)
 }
 
 func (e *editor) submit() string {
-	text := e.text()
+	d := e.snapshot()
+	text := d.text()
 	if strings.TrimSpace(text) == "" {
 		return ""
 	}
-	e.history = append(e.history, e.snapshot())
+	e.history = append(e.history, d)
 	e.clear()
 	return text
 }
@@ -99,9 +103,86 @@ func (e *editor) browse(step int) {
 	if next < len(e.history) {
 		d = e.history[next]
 	}
-	e.SetValue(d.value)
+	e.load(d)
+}
+
+func (e *editor) load(d draft) {
+	e.lines = nil
+	e.SelectAll()
+	if d.value == "" {
+		e.DeleteSelection()
+		e.SetHeight(1)
+	} else {
+		e.Model, _ = e.Model.Update(tea.PasteMsg{Content: d.value})
+	}
 	e.pastes = slices.Clone(d.pastes)
-	e.Model, _ = e.Model.Update(nil)
+	e.literals = d.literals
+}
+
+func (e *editor) pasteLabel(text string) string {
+	lines := strings.Count(text, "\n") + 1
+	count, unit := lines, "lines"
+	if lines <= 6 {
+		n := utf8.RuneCountInString(text)
+		if n <= 600 && !strings.ContainsAny(text, "\t\uFFFD") && text == clean(text) {
+			return text
+		}
+		if lines == 1 {
+			count, unit = n, "chars"
+		}
+	}
+	e.serial++
+	return fmt.Sprintf("[paste #%d +%d %s]", e.serial, count, unit)
+}
+
+func slashCommand(text string) string {
+	if strings.HasPrefix(text, "/") {
+		for word := range strings.FieldsSeq(text) {
+			return word
+		}
+	}
+	return ""
+}
+
+func (e *editor) restore(parts []string) {
+	if len(parts) == 0 {
+		return
+	}
+	current := e.saved
+	if e.index == len(e.history) {
+		current = e.snapshot()
+	}
+	var restored draft
+	labels := make([]string, 0, len(parts)+1)
+	pos := 0
+	for _, text := range parts {
+		if cmd := slashCommand(text); cmd != "" {
+			restored.literals = append(restored.literals, cmd)
+		}
+		label := e.pasteLabel(text)
+		labels = append(labels, label)
+		end := pos + utf8.RuneCountInString(label)
+		if label != text {
+			restored.pastes = append(restored.pastes, paste{pos, end, text})
+		}
+		pos = end + 2
+	}
+	if current.value != "" {
+		labels = append(labels, current.value)
+		restored.literals = append(restored.literals, current.literals...)
+		for _, p := range current.pastes {
+			restored.pastes = append(restored.pastes, paste{p.start + pos, p.end + pos, p.text})
+		}
+	}
+	restored.value = strings.Join(labels, "\n\n")
+	if strings.Count(restored.value, "\n") >= maxLines {
+		text := restored.text()
+		restored.value = e.pasteLabel(text)
+		restored.pastes = []paste{{0, len(restored.value), text}}
+	}
+	e.saved = draft{}
+	e.index = len(e.history)
+	e.load(restored)
 }
 
 func (e *editor) render() ([]string, *tea.Cursor) {
@@ -114,6 +195,9 @@ func (e *editor) render() ([]string, *tea.Cursor) {
 
 func (e *editor) update(msg tea.Msg) string {
 	e.lines = nil
+	if len(e.literals) > 0 && e.Length() == 0 {
+		e.literals = nil
+	}
 	var folded string
 	var extra int
 	switch k := msg.(type) {
@@ -149,28 +233,18 @@ func (e *editor) update(msg tea.Msg) string {
 			if !e.HasSelection() && e.Column() == 0 {
 				return ""
 			}
-		case "alt+enter":
-			return ""
 		case "alt+c", "alt+l", "alt+u":
 			if len(e.pastes) > 0 {
 				return ""
 			}
 		}
 	case tea.PasteMsg:
-		text := k.Content
-		lines := strings.Count(text, "\n") + 1
-		n := utf8.RuneCountInString(text)
-		if lines > 6 || n > 600 || strings.ContainsAny(text, "\t\uFFFD") || text != clean(text) {
-			e.serial++
-			count, unit := lines, "lines"
-			if lines == 1 {
-				count, unit = n, "chars"
-			}
-			folded = text
-			msg = tea.PasteMsg{Content: fmt.Sprintf("[paste #%d +%d %s]", e.serial, count, unit)}
-		} else {
-			extra = lines - 1
+		label := e.pasteLabel(k.Content)
+		if label != k.Content {
+			folded = k.Content
+			msg = tea.PasteMsg{Content: label}
 		}
+		extra = strings.Count(label, "\n")
 	}
 	if a, b, ok := e.Selection(); ok {
 		extra -= b.Row - a.Row

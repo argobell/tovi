@@ -312,7 +312,7 @@ func (m *model) followBottom() {
 	if t.anchor == nil {
 		return
 	}
-	h, _, _, _ := m.layout()
+	h := m.layout().height
 	if h > 0 && t.top(h)+h >= len(t.rows) {
 		t.anchor = nil
 	}
@@ -399,7 +399,7 @@ func (m *model) refreshLive() {
 }
 
 func (m *model) click(msg tea.MouseClickMsg) {
-	h, _, _, _ := m.layout()
+	h := m.layout().height
 	x := msg.X - m.padding()
 	if msg.Button != tea.MouseLeft || msg.Mod != 0 || msg.Y < 0 || msg.Y >= h || x < 0 {
 		return
@@ -432,7 +432,7 @@ func (m *model) click(msg tea.MouseClickMsg) {
 
 func (m *model) scroll(msg tea.Msg) {
 	t := &m.transcript
-	h, _, _, _ := m.layout()
+	h := m.layout().height
 	if h <= 0 {
 		return
 	}

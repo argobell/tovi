@@ -211,7 +211,7 @@ func TestUsageAcrossLoops(t *testing.T) {
 		}
 	})
 	defer unsubscribe()
-	m.start("start")
+	submit(m, "start", key(tea.KeyEnter))
 	settle(t, m, ch)
 	m.Update(ctrl('t'))
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})

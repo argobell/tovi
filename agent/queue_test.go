@@ -298,3 +298,54 @@ func TestAgentConcurrentQueue(t *testing.T) {
 		t.Fatalf("state: %+v, requests: %+v, err: %v", before, p.Calls, err)
 	}
 }
+
+func TestQueuedMessages(t *testing.T) {
+	a := New(Config{})
+	a.FollowUp(ai.Text("later"))
+	a.Steer(ai.Text("one"))
+	a.Steer(ai.Text("two"), ai.Image([]byte("image"), "image/png"))
+	view := a.QueuedMessages()
+	view.Steering[0], view.FollowUp[0] = nil, nil
+	if _, ok := a.TakeQueuedText(); ok {
+		t.Fatal("took a queue containing an image")
+	}
+	q := a.TakeQueuedMessages()
+	if len(q.Steering) != 2 || len(q.FollowUp) != 1 || q.Steering[0].Text() != "one" ||
+		q.Steering[1].Text() != "two" || len(q.Steering[1].(ai.UserMessage).Content) != 2 ||
+		q.FollowUp[0].Text() != "later" || a.HasQueuedMessages() {
+		t.Fatal(q)
+	}
+	a.Steer(ai.Text("new"))
+	if q.Steering[0].Text() != "one" || a.State().PendingSteering != 1 {
+		t.Fatal("queue aliases a returned slice")
+	}
+}
+
+func TestTakeDuringConsumption(t *testing.T) {
+	for range 50 {
+		a := New(Config{})
+		a.Steer(ai.Text("one"))
+		a.FollowUp(ai.Text("two"))
+		start := make(chan struct{})
+		done := make(chan ai.Message, 1)
+		go func() {
+			<-start
+			msg, _ := a.queuedPrompt(t.Context())
+			done <- msg
+		}()
+		close(start)
+		view := a.QueuedMessages()
+		q := a.TakeQueuedMessages()
+		picked := <-done
+		if len(view.FollowUp) != 1 || len(q.FollowUp) != 1 || q.FollowUp[0].Text() != "two" || a.HasQueuedMessages() {
+			t.Fatal(view, q)
+		}
+		if picked != nil {
+			if picked.Text() != "one" || len(q.Steering) != 0 {
+				t.Fatal(picked, q)
+			}
+		} else if len(q.Steering) != 1 || q.Steering[0].Text() != "one" {
+			t.Fatal(q)
+		}
+	}
+}
