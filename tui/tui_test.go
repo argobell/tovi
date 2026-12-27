@@ -234,3 +234,23 @@ func TestColors(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestEditorCache(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	m.Update(tea.PasteMsg{Content: "abc"})
+	v := m.View()
+	m.Update(entry{role: ai.Assistant, text: "reply"})
+	if m.View().Cursor.Position != v.Cursor.Position {
+		t.Fatal("cursor moved")
+	}
+	m.Update(key(tea.KeyLeft))
+	if m.View().Cursor.X != v.Cursor.X-1 {
+		t.Fatal("cursor stayed in place")
+	}
+	m.Update(ctrl('c'))
+	m.Update(tea.WindowSizeMsg{Width: 3, Height: 5})
+	m.Update(tea.PasteMsg{Content: "x"})
+	if !strings.Contains(m.View().Content, "x") {
+		t.Fatal(m.View().Content)
+	}
+}

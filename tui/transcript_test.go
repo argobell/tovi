@@ -440,3 +440,19 @@ func BenchmarkGrowingReply(b *testing.B) {
 		_ = m.View()
 	}
 }
+
+func TestCopyAndBranch(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	m.Update(tea.PasteMsg{Content: "select"})
+	m.Update(ctrl('g'))
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl | tea.ModShift}); cmd == nil {
+		t.Fatal("missing copy command")
+	}
+	old := m.branchRequest
+	m.gitBranch()
+	m.Update(branchMsg{m.branchRequest, "current"})
+	m.Update(branchMsg{old, "old"})
+	if m.branch != "current" {
+		t.Fatal(m.branch)
+	}
+}
