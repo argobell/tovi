@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"strings"
 	"testing"
@@ -76,6 +77,48 @@ func TestStream(t *testing.T) {
 		if strings.Count(v, want) != 1 || (!cancel && strings.Contains(v, "preview")) {
 			t.Fatal(v)
 		}
+	}
+}
+
+func TestReadWhileStreaming(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 25})
+	m.Update(tea.PasteMsg{Content: "keep me"})
+	var b strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&b, "row %04d %s\n", i, strings.Repeat("中", 42))
+		if i == 899 || i == 999 {
+			m.Update(preview{entry{role: ai.Assistant, text: b.String()}})
+		}
+		if i == 899 {
+			m.Update(key(tea.KeyPgUp))
+		}
+	}
+	top := func() string { return strings.TrimSpace(strings.Split(ansi.Strip(m.View().Content), "\n")[0]) }
+	first := top()
+	if !strings.HasPrefix(first, "row 08") || !strings.Contains(m.View().Content, "ctrl+end") {
+		t.Fatal(first, m.View().Content)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 25})
+	if !strings.HasPrefix(top(), first[:8]) {
+		t.Fatalf("anchor moved from %q to %q", first, top())
+	}
+	m.Update(entry{role: ai.Assistant, text: b.String()})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 25})
+	if top() != first {
+		t.Fatal(top(), first)
+	}
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	if top() == first {
+		t.Fatal("wheel did not scroll")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+	if !strings.Contains(m.View().Content, "row 0999") || m.editor.text() != "keep me" {
+		t.Fatal(m.View().Content)
+	}
+	m.Update(entry{role: ai.Assistant, text: "new tail"})
+	if !strings.Contains(m.View().Content, "new tail") {
+		t.Fatal("did not resume following")
 	}
 }
 
@@ -220,6 +263,123 @@ func TestSubmittedPrompt(t *testing.T) {
 	s.event(agent.MessageEndEvent{Message: ai.NewUserMessage(ai.Text("follow up"))})
 	if strings.Join(prompts, "|") != "/review|follow up" {
 		t.Fatal(prompts)
+	}
+}
+
+func TestClickThinking(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	m.Update(entry{role: ai.Assistant, thinking: "first detail", text: "first reply", elapsed: time.Second})
+	live := entry{role: ai.Assistant, thinking: "second detail"}
+	m.Update(preview{live})
+	m.Update(tea.PasteMsg{Content: "draft"})
+	view := func() string { return ansi.Strip(m.View().Content) }
+	click := func(label string, x int) {
+		t.Helper()
+		for y, line := range strings.Split(view(), "\n") {
+			if strings.Contains(line, label) {
+				m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+				return
+			}
+		}
+		t.Fatalf("%q not visible in %s", label, view())
+	}
+	check := func(first, second bool) {
+		t.Helper()
+		if strings.Contains(view(), "first detail") != first || strings.Contains(view(), "second detail") != second || m.editor.text() != "draft" {
+			t.Fatal(view())
+		}
+	}
+	click("Thinking", m.padding())
+	check(false, true)
+	live.text = "second reply"
+	m.Update(preview{live})
+	m.Update(live)
+	check(false, true)
+	click("Thought for", m.padding()+5)
+	check(true, true)
+	click("first reply", m.padding())
+	click("Thinking", m.width-1)
+	check(true, true)
+	click("Thinking", m.padding())
+	check(true, false)
+	m.Update(ctrl('t'))
+	check(false, false)
+	m.Update(ctrl('t'))
+	check(true, true)
+}
+
+func TestClickLongThinking(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	m.Update(entry{role: ai.User, text: strings.Repeat("history\n", 32)})
+	m.Update(entry{role: ai.Assistant, thinking: strings.Repeat("detail\n", 30), text: "ok"})
+	m.Update(entry{role: ai.User, text: "next"})
+	m.Update(tea.WindowSizeMsg{Width: 52, Height: 17})
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	for y, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if !strings.Contains(line, "Thinking") {
+			continue
+		}
+		click := tea.MouseClickMsg{Button: tea.MouseLeft, X: m.padding(), Y: y}
+		m.Update(tea.MouseClickMsg{Button: tea.MouseRight, X: click.X, Y: y})
+		m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: click.X, Y: y, Mod: tea.ModShift})
+		if strings.Contains(m.View().Content, "detail") {
+			t.Fatal("unexpected toggle")
+		}
+		m.Update(click)
+		if !strings.Contains(m.View().Content, "detail") {
+			t.Fatal(m.View().Content)
+		}
+		for i, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			if strings.Contains(line, "Thinking") {
+				click.Y = i
+				break
+			}
+		}
+		m.Update(click)
+		if strings.Contains(m.View().Content, "detail") {
+			t.Fatal(m.View().Content)
+		}
+		return
+	}
+	t.Fatal(m.View().Content)
+}
+
+func TestResumeFollowing(t *testing.T) {
+	for _, action := range []string{"resize", "collapse", "click then collapse", "page down"} {
+		t.Run(action, func(t *testing.T) {
+			m, _ := testModel(t, &ai.FakeProvider{}, "")
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 17})
+			m.Update(entry{role: ai.Assistant, thinking: strings.Repeat("note\n", 30), text: "answer"})
+			if action == "click then collapse" {
+				for y, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+					if strings.Contains(line, "Thinking") {
+						m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: m.padding(), Y: y})
+						break
+					}
+				}
+			} else {
+				m.Update(ctrl('t'))
+				m.Update(key(tea.KeyPgUp))
+			}
+			if !strings.Contains(m.View().Content, "ctrl+end") {
+				t.Fatal("expected to be reading history")
+			}
+			switch action {
+			case "resize":
+				m.Update(tea.WindowSizeMsg{Width: 80, Height: 60})
+			case "page down":
+				m.Update(key(tea.KeyPgDown))
+			default:
+				m.Update(ctrl('t'))
+			}
+			if strings.Contains(m.View().Content, "ctrl+end") {
+				t.Error("still showing jump hint at bottom")
+			}
+			m.Update(preview{entry{role: ai.Assistant, text: strings.Repeat("new\n", 65) + "latest reply"}})
+			if !strings.Contains(m.View().Content, "latest reply") {
+				t.Error("new output scrolled out of view")
+			}
+		})
 	}
 }
 

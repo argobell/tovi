@@ -214,6 +214,7 @@ func (m *model) start(prompt string) tea.Cmd {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	defer m.followBottom()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
@@ -234,6 +235,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = m.editor.update(msg)
 	case tea.ClipboardMsg:
 		return m.Update(tea.PasteMsg{Content: msg.Content})
+	case tea.MouseClickMsg:
+		m.click(msg)
+	case tea.MouseWheelMsg:
+		m.scroll(msg)
 	case preview:
 		m.show(msg.entry)
 	case entry:
@@ -293,6 +298,12 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	m.lastClear = time.Time{}
 	switch k.String() {
+	case "pgup", "pgdown":
+		m.scroll(k)
+		return nil
+	case "ctrl+end":
+		m.transcript.anchor = nil
+		return nil
 	case "ctrl+t":
 		m.toggleThinking()
 		return nil

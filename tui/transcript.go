@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
 
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
@@ -66,12 +69,23 @@ func messageEntry(msg ai.Message) entry {
 	}
 }
 
+const (
+	spacer = iota
+	thinkingHeader
+	thinkingBody
+	messageBody
+)
+
+type position struct{ item, part, line, cell int }
+
 type transcript struct {
 	entries   []entry
 	live      entry
 	base      int
 	rows      []string
-	width     int
+	positions []position
+	anchor    *position
+	view      viewport.Model
 	expandAll bool
 	usage     *ai.Usage
 }
@@ -99,8 +113,9 @@ func (m *model) show(e entry) {
 	e.expanded = t.live.expanded
 	e.text = clean(e.text)
 	t.rows = t.rows[:t.base]
+	t.positions = t.positions[:t.base]
 	if m.width > 0 {
-		m.renderEntry(e)
+		m.renderEntry(len(t.entries), e)
 	}
 	t.live = e
 }
@@ -131,22 +146,26 @@ func (m *model) reflow() {
 		return
 	}
 	t := &m.transcript
-	t.width = m.width - 2*m.padding()
+	t.view = viewport.New(viewport.WithWidth(m.width - 2*m.padding()))
 	clear(t.rows)
 	t.rows = append(t.rows[:0], m.styles.header(m.width-2*m.padding(), m.opts.Version)...)
-	for _, e := range t.entries {
-		m.renderEntry(e)
+	t.positions = t.positions[:0]
+	for i := range t.rows {
+		t.positions = append(t.positions, position{item: -1, line: i})
+	}
+	for i, e := range t.entries {
+		m.renderEntry(i, e)
 	}
 	t.base = len(t.rows)
-	m.renderEntry(t.live)
+	m.renderEntry(len(t.entries), t.live)
 }
 
-func (m *model) renderEntry(e entry) {
+func (m *model) renderEntry(index int, e entry) {
 	if e.text == "" && e.thinking == "" {
 		return
 	}
 	s, t := &m.styles, &m.transcript
-	t.appendLine("")
+	t.appendLine(index, spacer, 0, "")
 	if e.thinking != "" {
 		icon := "▸ "
 		if e.expanded {
@@ -162,10 +181,10 @@ func (m *model) renderEntry(e entry) {
 		if e.elapsed > 0 {
 			label = fmt.Sprintf("Thought for %.1fs", e.elapsed.Seconds())
 		}
-		t.appendLine(s.muted.Render(icon + label))
+		t.appendLine(index, thinkingHeader, 0, s.muted.Render(icon+label))
 		if e.expanded {
-			for _, line := range strings.Split(e.thinking, "\n") {
-				t.appendLine(s.muted.Render("  " + line))
+			for i, line := range strings.Split(e.thinking, "\n") {
+				t.appendLine(index, thinkingBody, i, s.muted.Render("  "+line))
 			}
 		}
 	}
@@ -184,20 +203,22 @@ func (m *model) renderEntry(e entry) {
 		prefix = s.failure.Render("! ")
 	}
 	code := false
-	for _, line := range strings.Split(strings.TrimSuffix(e.text, "\n"), "\n") {
+	for i, line := range strings.Split(strings.TrimSuffix(e.text, "\n"), "\n") {
 		line = strings.ReplaceAll(line, "\t", "    ")
 		if e.role == ai.Assistant {
 			line = s.markdown(line, &code)
 		}
-		t.appendLine(prefix + line)
+		t.appendLine(index, messageBody, i, prefix+line)
 		prefix = "  "
 	}
 }
 
-func (t *transcript) appendLine(text string) {
-	w := t.width
+func (t *transcript) appendLine(index, part, line int, text string) {
+	w := t.view.Width()
+	p := position{item: index, part: part, line: line}
 	if len(text) <= w || ansi.StringWidth(text) <= w {
 		t.rows = append(t.rows, text)
+		t.positions = append(t.positions, p)
 		return
 	}
 	text = ansi.Hardwrap(text, w, true)
@@ -208,7 +229,35 @@ func (t *transcript) appendLine(text string) {
 		wr.Close()
 		text = b.String()
 	}
-	t.rows = append(t.rows, strings.Split(text, "\n")...)
+	for row := range strings.SplitSeq(text, "\n") {
+		t.rows = append(t.rows, row)
+		t.positions = append(t.positions, p)
+		p.cell += ansi.StringWidth(row)
+	}
+}
+
+func (t *transcript) top(height int) int {
+	bottom := max(0, len(t.rows)-height)
+	if t.anchor == nil {
+		return bottom
+	}
+	a := *t.anchor
+	i := sort.Search(len(t.positions), func(i int) bool {
+		p := t.positions[i]
+		return cmp.Or(p.item-a.item, p.part-a.part, p.line-a.line, p.cell-a.cell) > 0
+	})
+	return min(bottom, max(0, i-1))
+}
+
+func (m *model) followBottom() {
+	t := &m.transcript
+	if t.anchor == nil {
+		return
+	}
+	h, _, _, _ := m.layout()
+	if h > 0 && t.top(h)+h >= len(t.rows) {
+		t.anchor = nil
+	}
 }
 
 func (m *model) toggleThinking() {
@@ -230,6 +279,49 @@ func (m *model) toggleThinking() {
 		t.entries[i].expanded = expand
 	}
 	m.reflow()
+}
+
+func (m *model) click(msg tea.MouseClickMsg) {
+	h, _, _, _ := m.layout()
+	x := msg.X - m.padding()
+	if msg.Button != tea.MouseLeft || msg.Mod != 0 || msg.Y < 0 || msg.Y >= h || x < 0 {
+		return
+	}
+	t := &m.transcript
+	top := t.top(h)
+	row := top + msg.Y
+	if row >= len(t.rows) || t.positions[row].part != thinkingHeader || x >= ansi.StringWidth(t.rows[row]) {
+		return
+	}
+	e := &t.live
+	if i := t.positions[row].item; i < len(t.entries) {
+		e = &t.entries[i]
+	}
+	e.expanded = !e.expanded
+	if e.expanded && msg.Y == h-1 {
+		t.anchor = new(t.positions[row])
+	} else if t.anchor == nil {
+		t.anchor = new(t.positions[top])
+	}
+	m.reflow()
+}
+
+func (m *model) scroll(msg tea.Msg) {
+	t := &m.transcript
+	h, _, _, _ := m.layout()
+	if h <= 0 {
+		return
+	}
+	top := t.top(h)
+	margin := max(h, t.view.MouseWheelDelta)
+	start := max(0, top-margin)
+	end := min(len(t.rows), top+h+margin)
+	t.view.SetHeight(h)
+	t.view.SetContentLines(t.rows[start:end])
+	t.view.SetYOffset(top - start)
+	t.view, _ = t.view.Update(msg)
+	y := start + t.view.YOffset()
+	t.anchor = new(t.positions[y])
 }
 
 var inline = regexp.MustCompile("`[^`]+`|\\*\\*[^*]+\\*\\*")
