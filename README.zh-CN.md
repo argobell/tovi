@@ -48,6 +48,8 @@ tovi --tools read "解释这个项目的工作原理"
 
 在[交互终端](notes/14a-tui-foundation.md)中，按 Enter 发送，Shift+Enter 或 Ctrl+J 换行，Esc 中断当前任务。任务结束且输入为空时，按 Ctrl+D 退出。
 
+[回复会逐步显示](notes/14b-conversation.md)。用滚轮或 PageUp、PageDown 翻阅对话，按 Ctrl+End 回到最新内容。点击思考区的箭头或标题可单独展开或折叠该条思考，按 Ctrl+T 可一次切换全部。底栏显示本次会话累计的输入和输出 Token 数。
+
 使用 `-p` 单次执行。通过管道传入内容或重定向输出时，也只执行一次。
 
 ```sh
