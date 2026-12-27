@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -94,6 +95,7 @@ type position struct{ item, part, line, cell int }
 type tail struct {
 	row, offset, line int
 	fence             string
+	thinking          bool
 }
 
 type transcript struct {
@@ -134,28 +136,29 @@ func (m *model) show(e entry) {
 	if e.tool != nil && (t.live.tool == nil || t.live.tool.id != e.tool.id) {
 		e.expanded = t.expandTools
 	}
-	e.thinking = clean(e.thinking)
 	start := t.tail
-	if start.offset > 0 && e.role == ai.Assistant &&
-		e.thinking == t.live.thinking && e.elapsed == t.live.elapsed &&
-		strings.HasPrefix(e.text, t.live.text[:start.offset]) {
-		rest := e.text[start.offset:]
-		if cleaned := clean(rest); cleaned != rest {
-			e.text = e.text[:start.offset] + cleaned
-		}
-		t.rows = t.rows[:start.row]
-		t.positions = t.positions[:start.row]
-		m.renderBody(len(t.entries), e, "  ", start)
-	} else {
-		e.text = clean(e.text)
-		t.rows = t.rows[:t.base]
-		t.positions = t.positions[:t.base]
-		t.tail = tail{}
-		if m.width > 0 {
-			m.renderEntry(len(t.entries), e)
-		}
+	text, old := &e.text, t.live.text
+	if start.thinking {
+		text, old = &e.thinking, t.live.thinking
 	}
+	if e.role == ai.Assistant && start.offset > 0 && e.elapsed == t.live.elapsed &&
+		(start.thinking || e.thinking == t.live.thinking) && strings.HasPrefix(*text, old[:start.offset]) {
+		rest := (*text)[start.offset:]
+		if cleaned := clean(rest); cleaned != rest {
+			*text = old[:start.offset] + cleaned
+		}
+		if start.thinking {
+			e.text = clean(e.text)
+		}
+		t.live = e
+		t.rows, t.positions = t.rows[:start.row], t.positions[:start.row]
+		m.renderBody(len(t.entries), e, start)
+		return
+	}
+	e.thinking = clean(e.thinking)
+	e.text = clean(e.text)
 	t.live = e
+	m.refreshLive()
 }
 
 func (t *transcript) plain() string {
@@ -213,36 +216,48 @@ func (m *model) renderEntry(index int, e entry) {
 			label = fmt.Sprintf("Thought for %.1fs", e.elapsed.Seconds())
 		}
 		t.appendLine(index, thinkingHeader, 0, s.muted.Render(icon+label))
-		if e.expanded {
-			for i, line := range strings.Split(e.thinking, "\n") {
-				t.appendLine(index, thinkingBody, i, s.muted.Render("  "+line))
-			}
-		}
+	}
+	m.renderBody(index, e, tail{thinking: e.expanded && e.thinking != ""})
+}
+
+func (m *model) renderBody(index int, e entry, start tail) {
+	s := &m.styles
+	if start.thinking {
+		m.renderLines(index, e, "  ", start)
+		start = tail{}
 	}
 	if e.text == "" {
 		return
 	}
-	var prefix string
-	switch e.role {
-	case ai.User:
-		prefix = s.prompt.Render(s.arrow + " ")
-	case ai.Assistant:
-		prefix = s.prompt.Render(s.star + " ")
-	default:
-		prefix = s.failure.Render("! ")
+	prefix := "  "
+	if start.offset == 0 {
+		switch e.role {
+		case ai.User:
+			prefix = s.prompt.Render(s.arrow + " ")
+		case ai.Assistant:
+			prefix = s.prompt.Render(s.star + " ")
+		default:
+			prefix = s.failure.Render("! ")
+		}
 	}
-	m.renderBody(index, e, prefix, tail{})
+	m.renderLines(index, e, prefix, start)
 }
 
-func (m *model) renderBody(index int, e entry, prefix string, start tail) {
+func (m *model) renderLines(index int, e entry, prefix string, start tail) {
 	t := &m.transcript
-	for rest := e.text[start.offset:]; rest != ""; {
+	text, part := e.text, messageBody
+	if start.thinking {
+		text, part = e.thinking, thinkingBody
+	}
+	for rest := text[start.offset:]; rest != ""; {
 		raw, next, complete := strings.Cut(rest, "\n")
 		line := strings.ReplaceAll(raw, "\t", "    ")
-		if e.role == ai.Assistant {
+		if start.thinking {
+			line = m.styles.muted.Render(line)
+		} else if e.role == ai.Assistant {
 			line = m.styles.markdown(line, &start.fence)
 		}
-		t.appendLine(index, messageBody, start.line, prefix+line)
+		t.appendLine(index, part, start.line, prefix+line)
 		if !complete {
 			break
 		}
@@ -303,6 +318,30 @@ func (m *model) followBottom() {
 	}
 }
 
+func (m *model) refresh(changed ...int) {
+	t := &m.transcript
+	if len(changed) == 0 || m.width == 0 {
+		return
+	}
+	rows, positions := t.rows, t.positions
+	boundary := func(item int) int { return sort.Search(t.base, func(i int) bool { return positions[i].item >= item }) }
+	start := boundary(changed[0])
+	end := start
+	t.rows, t.positions = nil, nil
+	for _, index := range changed {
+		next := boundary(index)
+		t.rows = append(t.rows, rows[end:next]...)
+		t.positions = append(t.positions, positions[end:next]...)
+		m.renderEntry(index, t.entries[index])
+		end = boundary(index + 1)
+	}
+	t.rows = slices.Replace(rows, start, end, t.rows...)
+	t.positions = slices.Replace(positions, start, end, t.positions...)
+	diff := len(t.rows) - len(rows)
+	t.base += diff
+	t.tail.row += diff
+}
+
 func (e entry) header() int {
 	if e.tool != nil {
 		return toolHeader
@@ -334,13 +373,20 @@ func (m *model) toggle(part int) {
 		open = *mode
 	}
 	*mode = !open
+	changed := indexes[:0]
 	for _, i := range indexes {
-		t.entries[i].expanded = *mode
+		if t.entries[i].expanded != *mode {
+			t.entries[i].expanded = *mode
+			changed = append(changed, i)
+		}
 	}
+	m.refresh(changed...)
 	if live || part == thinkingHeader && t.live.tool == nil {
 		t.live.expanded = *mode
+		if live {
+			m.refreshLive()
+		}
 	}
-	m.reflow()
 }
 
 func (m *model) refreshLive() {
@@ -377,7 +423,11 @@ func (m *model) click(msg tea.MouseClickMsg) {
 	} else if t.anchor == nil {
 		t.anchor = new(t.positions[top])
 	}
-	m.reflow()
+	if e == &t.live {
+		m.refreshLive()
+	} else {
+		m.refresh(t.positions[row].item)
+	}
 }
 
 func (m *model) scroll(msg tea.Msg) {

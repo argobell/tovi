@@ -453,6 +453,23 @@ func TestMarkdownFenceLength(t *testing.T) {
 	}
 }
 
+func TestToggleDuringStream(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	m.Update(entry{role: ai.Assistant, thinking: "first thought", text: "first answer"})
+	m.Update(entry{role: ai.ToolResult, tool: &tool{name: "read", arg: "file"}, text: "one\ntwo"})
+	m.Update(entry{role: ai.Assistant, thinking: "second thought", text: "second answer"})
+	m.Update(preview{entry{role: ai.Assistant, text: "start\n```go\npartial"}})
+	for i, k := range "otot" {
+		m.Update(ctrl(k))
+		m.Update(preview{entry{role: ai.Assistant, text: "start\n```go\npartial" + strings.Repeat("x", i+1)}})
+		got := m.View().Content
+		m.reflow()
+		if got != m.View().Content {
+			t.Fatalf("toggle %c changed stream layout", k)
+		}
+	}
+}
+
 func TestCopyAndBranch(t *testing.T) {
 	m, _ := testModel(t, &ai.FakeProvider{}, "")
 	m.Update(tea.PasteMsg{Content: "select"})
@@ -466,5 +483,24 @@ func TestCopyAndBranch(t *testing.T) {
 	m.Update(branchMsg{old, "old"})
 	if m.branch != "current" {
 		t.Fatal(m.branch)
+	}
+}
+
+func TestGrowingThinking(t *testing.T) {
+	m, _ := testModel(t, &ai.FakeProvider{}, "")
+	m.Update(ctrl('t'))
+	for _, e := range []entry{
+		{role: ai.Assistant, thinking: "one\ntw"},
+		{role: ai.Assistant, thinking: "one\ntwo\nthree"},
+		{role: ai.Assistant, thinking: "one\ntwo\nthree", text: "\x1b[31mfirst"},
+		{role: ai.Assistant, thinking: "one\ntwo\nthree", text: "first\nsecond", elapsed: time.Second},
+		{role: ai.Assistant, thinking: "new", text: "corrected"},
+	} {
+		m.Update(preview{e})
+		got := m.View().Content
+		m.reflow()
+		if got != m.View().Content {
+			t.Fatal(got)
+		}
 	}
 }
